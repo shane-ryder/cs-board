@@ -616,6 +616,88 @@ def fit_scene_durations(scenes: list[dict[str, Any]], audio_duration: float) -> 
     return changed
 
 
+def align_scenes_to_word_timing(job_dir: Path, scenes: list[dict[str, Any]], duration: float, copy: str) -> bool:
+    """For Edge TTS jobs: snap scene boundaries to real spoken sentence starts using WordBoundary timestamps.
+
+    Without this, scene durations are only proportional to character counts, so cuts can drift ~0.5-0.8s
+    from the narration. Returns True when durations changed (caller persists plan.json).
+    """
+    timing_path = job_dir / "word_timing.json"
+    if not timing_path.exists() or not scenes:
+        return False
+    try:
+        events = json.loads(timing_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(events, list) or not events:
+        return False
+    # normalized stream of copy with raw-index map
+    norm_chars: list[str] = []
+    norm_index: list[int] = []
+    for i, ch in enumerate(copy):
+        low = ch.lower()
+        if low.isalnum() or low == "'":
+            norm_chars.append(low)
+            norm_index.append(i)
+    norm_copy = "".join(norm_chars)
+    word_times: list[tuple[int, float]] = []
+    cursor = 0
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        raw_text = str(ev.get("text") or "")
+        w = re.sub(r"[^a-z0-9']", "", raw_text.lower())
+        if not w:
+            continue
+        at = norm_copy.find(w, cursor)
+        if at < 0:
+            continue
+        cursor = at + len(w)
+        raw_pos = norm_index[at]
+        word_times.append((raw_pos, float(ev.get("offset", 0.0))))
+    if not word_times:
+        return False
+    # locate each scene's text start in the original copy
+    scene_starts: list[int] = []
+    seek = 0
+    for scene in scenes:
+        txt = str(scene.get("text", ""))
+        idx = copy.find(txt, seek) if txt else -1
+        if idx < 0:
+            # fallback: approximate proportional position in copy
+            idx = round(len(copy) * len(scene_starts) / max(1, len(scenes)))
+        scene_starts.append(max(0, idx))
+        seek = max(seek, idx + len(txt))
+    bounds: list[float] = [0.0]
+    for idx in scene_starts[1:]:
+        match = next((t for (p, t) in word_times if p >= idx), None)
+        if match is None:
+            match = duration * idx / max(1, len(copy))
+        bounds.append(float(match))
+    bounds.append(float(duration))
+    # enforce monotonic with a minimum scene length
+    for i in range(1, len(bounds)):
+        if bounds[i] <= bounds[i - 1] + 0.05:
+            bounds[i] = bounds[i - 1] + 0.05
+    if bounds[-1] > duration:
+        scale = duration / bounds[-1]
+        bounds = [b * scale for b in bounds]
+    ms = [max(0, int(round(b * 1000))) for b in bounds]
+    ms[-1] = max(ms[-1], int(round(duration * 1000)))
+    # fix rounding so the last ms equals round(duration*1000)
+    ms[-1] = int(round(duration * 1000))
+    for i in range(1, len(ms)):
+        if ms[i] <= ms[i - 1]:
+            ms[i] = ms[i - 1] + 1
+    changed = False
+    for i, scene in enumerate(scenes):
+        new_dur = ms[i + 1] - ms[i]
+        if int(scene.get("duration_ms", 0)) != new_dur:
+            changed = True
+        scene["duration_ms"] = new_dur
+    return changed
+
+
 def load_config() -> dict[str, Any]:
     STATE_DIR.mkdir(exist_ok=True)
     if not CONFIG_PATH.exists():
@@ -2029,9 +2111,20 @@ def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, t
         rate = str(tts_config.get("edge_rate") or "+0%")
         tmp_mp3 = target.with_suffix(".edge.mp3")
         tmp_mp3.unlink(missing_ok=True)
+        word_events: list[dict[str, Any]] = []
 
         async def _run_edge() -> None:
-            await edge_tts.Communicate(copy, voice, rate=rate).save(str(tmp_mp3))
+            comm = edge_tts.Communicate(copy, voice, rate=rate, boundary="WordBoundary")
+            with open(tmp_mp3, "wb") as fh:
+                async for chunk in comm.stream():
+                    if chunk["type"] == "audio":
+                        fh.write(chunk["data"])
+                    elif chunk["type"] == "WordBoundary":
+                        word_events.append({
+                            "offset": round(float(chunk["offset"]) / 1e7, 3),
+                            "duration": round(float(chunk["duration"]) / 1e7, 3),
+                            "text": str(chunk["text"]),
+                        })
 
         asyncio.run(_run_edge())
         if not tmp_mp3.exists() or tmp_mp3.stat().st_size == 0:
@@ -2039,6 +2132,9 @@ def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, t
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp_mp3),
                         "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(target)], check=True)
         tmp_mp3.unlink(missing_ok=True)
+        if word_events:
+            (target.parent / "word_timing.json").write_text(
+                json.dumps(word_events, ensure_ascii=False), encoding="utf-8")
         return
     if tts_config.get("tts_mode") == "fastapi":
         with httpx.Client(timeout=900) as client, reference.open("rb") as audio:
@@ -2950,6 +3046,8 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
             })
             scenes_per_image = 1
         elif fit_scene_durations(scenes, duration):
+            atomic_write_json(plan_path, scenes)
+        if not infographic and align_scenes_to_word_timing(job_dir, scenes, duration, copy):
             atomic_write_json(plan_path, scenes)
         if not infographic and render_mode == "elements" and os.environ.get("CS_BOARD_MODULES", "1").strip() != "0":
             update_job(job_id, duration=duration, scenes=len(scenes), boards=len(scenes), checkpoint="plan_done")
