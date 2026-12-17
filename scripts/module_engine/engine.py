@@ -258,7 +258,7 @@ def _foreground_mask(a):
 
 
 LINE_LIMITS = {"light": 24, "standard": 48, "detailed": 96, "full": None}
-BASIC_LIMITS = {"light": 32, "standard": 60, "detailed": 110, "full": None}
+BASIC_LIMITS = {"light": 20, "standard": 44, "detailed": 90, "full": None}
 
 
 def prep_asset(path, width, style, detail="detailed", line_weight=1, ink_preview="skeleton"):
