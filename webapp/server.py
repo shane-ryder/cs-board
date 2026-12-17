@@ -1620,9 +1620,11 @@ def make_plan(
             en_character_rule = (
                 f"Characters: {character_context}. Use only these characters and keep each appearance consistent."
                 if character_context else
-                "Characters must come from the narration itself. If the narration names no character and a person is needed, "
-                "use one consistent generic Western analyst/explainer (ordinary business-casual clothes) in every scene; "
-                "never change age, hair or outfit between scenes."
+                "People are situational: include a person in an element only when the narration is about people or that element naturally needs a human actor "
+                "(factory worker, seamstress, consumer, decision-maker, analyst). Whenever an element should contain a person, explicitly name that person and their action "
+                "in the element phrase — for example 'A factory worker operates the line'. If a recurring presenter is appropriate, use the same ordinary Western "
+                "analyst/explainer (dark casual top, short brown hair) in every scene where the presenter appears. Purely numerical/chart/map elements should stay people-free; "
+                "never add a presenter, host, bystander or silhouette that the element text does not mention."
             )
             prompt = f"""You are the storyboard director for an English whiteboard explainer video. The narration below has already been split into {scene_count} scenes.
 Total narration length is about {duration:.1f} seconds. Visual style: {style}.
@@ -1631,6 +1633,7 @@ For each scene output ONLY the JSON fields title, key_text, concept, elements. D
 - key_text: a short English on-screen keyword phrase (2-5 words, max 26 characters, no punctuation) that accurately summarizes this scene.
 - concept: 1-2 English sentences describing the single concrete visual event of this scene.
 - elements: exactly 3 concrete, drawable English phrases in narrative order; each must include a subject and an action or object; no abstract words.
+- Decide per scene whether people belong in this part of the story. Whenever the narration involves human action or a human setting — production, manufacturing, factory work, stitching, shopping, decision-making, analysis or presenting — the element MUST name the concrete person and their action (for example "A Chinese factory worker assembles goods on a production line", "A Vietnamese seamstress stitches a sneaker at a sewing machine", "An analyst points at the falling import bar"). Do not replace people with only machines or buildings. Purely numerical, chart, map, route or object elements stay people-free. Never leave a person to be guessed by the image model, and never add extra presenters or bystanders to elements that do not mention a person. When the same character or presenter recurs, keep the same identity and appearance.
 {en_character_rule}
 {paper_rule}
 Each scene shows one clear event. Do not add childhood, travel, flowers, landscapes or pets that are not in the narration.
@@ -1643,6 +1646,7 @@ Fixed scenes:
 严格按幕输出 title、key_text、concept、elements，不要输出或改写原文。
 key_text 是给观众看的中文重点短语，必须准确概括本幕原文，只写 4～10 个汉字，不加标点，不得编造原文没有的观点。
 elements 必须是恰好 3 个具体可画的中文短语，按叙事顺序排列；每项必须包含主体和动作或物体，禁止使用抽象词。
+人物按具体内容来定：只要这一幕涉及人的行为或人的场景——生产、制造、工厂作业、缝制、消费、决策、讲述或分析——对应元素的短语里必须明确写出具体人物及动作（例如“一名中国工人在流水线上装配产品”“一名越南缝纫工在缝纫机前缝鞋”“一名分析师指着下降的进口柱状图”），不要只用机器或建筑代替人。纯数字、图表、地图、路线或物体的元素保持无人物。不要靠图片模型自行猜人物，也不要给没写人物的元素强行加讲解者、主持或路人；同一角色或讲解者重复出现时保持身份与外观一致。
 {character_rule}
 {paper_rule}
 每幕只讲一个清晰事件，禁止加入原文没有的童年、旅行、花鸟、山水、宠物等内容。
@@ -2600,9 +2604,15 @@ MODULE_STYLE_OVERRIDES: dict[str, dict[str, Any]] = {
 
 MODULE_SLOTS: dict[int, list[tuple[float, float]]] = {
     1: [(0.50, 0.50)],
-    2: [(0.30, 0.54), (0.70, 0.47)],
-    3: [(0.19, 0.56), (0.50, 0.45), (0.81, 0.56)],
-    4: [(0.16, 0.52), (0.38, 0.58), (0.62, 0.46), (0.84, 0.54)],
+    2: [(0.50, 0.55), (0.50, 0.46)],
+    3: [(0.50, 0.56), (0.50, 0.45), (0.50, 0.56)],
+    4: [(0.50, 0.52), (0.50, 0.58), (0.50, 0.46), (0.50, 0.54)],
+}
+MODULE_CELL_WEIGHTS: dict[int, list[float]] = {
+    1: [1.0],
+    2: [0.94, 1.06],
+    3: [0.95, 1.12, 0.93],
+    4: [1.0, 1.05, 0.95, 1.0],
 }
 
 
@@ -2635,13 +2645,15 @@ def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str
     subject = str(element).strip()
     recipe = style_recipe(style)
     if copy_language(str(scene.get("text", ""))) == "en":
-        char_rule = ("Characters come from the element description; if a generic presenter is needed, use the same consistent ordinary "
-                     "Western analyst/explainer (dark casual top, short brown hair) as in every other element.")
+        char_rule = ("Only draw a person if this element text explicitly names a person or role (e.g. presenter, analyst, worker, shopper). "
+                     "If it does not mention any person, draw NO people at all — never add a presenter, host, bystander or silhouette. "
+                     "If a presenter is explicitly named, use the same ordinary Western analyst/explainer (dark casual top, short brown hair).")
         return (f"{recipe}\nScene element: {subject}. Draw ONLY this single isolated subject (or tightly related small group), centered on a flat, "
                 f"uniform, plain solid background with at least 12% empty margin; no scenery, no ground line, no horizon, no cast shadow, no glow, "
                 f"no frame, no texture, no border. {char_rule} No text, no letters, no numbers, no logos, no watermark, no title, no banner, "
                 f"no underline, no Chinese characters anywhere.")
-    char_rule = ("人物身份以该元素描述为准；需要通用讲解者时使用与前文主角一致的固定形象。")
+    char_rule = ("只有这个元素的描述明确提到人物或角色（如讲解者、分析师、工人、顾客）时才画人；如果描述里没有任何人物，"
+                 "就完全不画人，绝不自行添加讲解者、主持、路人或人形剪影；明确要求讲解者时使用与前文一致的固定主角形象。")
     return (f"{recipe}\n画面元素：{subject}。只画这一个孤立主体（或紧密相关的小组合），居中，四周留出至少 12% 空白；"
             f"纯色平整单色背景，无场景、无地面、无地平线、无投影、无光晕、无边框、无底纹。{char_rule}"
             "禁止任何文字、字母、数字、Logo、水印、标题、横幅、下划线或中文字符。")
@@ -2744,9 +2756,16 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             img = mods_dir / f"s{si:02d}_e{k + 1}.png"
             aspect = _element_bbox_aspect(img)
             fx, fy = slots[k]
-            factor = [1.0, 0.94, 1.03, 0.97][k % 4]
-            sw = uw / max(1, n) * 1.18 * factor
-            sh = uh * 0.94
+            weights = MODULE_CELL_WEIGHTS.get(n) or [1.0] * n
+            wsum = sum(weights)
+            cell_gap = max(14, int(round(W * 0.018)))
+            # disjoint horizontal cells with slightly uneven widths; modules are fitted inside their cell
+            cell_start = ux0 + int(round(uw * sum(weights[:k]) / wsum))
+            cell_end = ux0 + int(round(uw * sum(weights[:k + 1]) / wsum))
+            cell_w = cell_end - cell_start
+            factor = [1.0, 0.92, 1.02, 0.96][k % 4]
+            sw = max(80, (cell_w - cell_gap) * factor)
+            sh = uh * 0.86 * factor
             if aspect >= sw / sh:
                 w = sw
                 h = sw / aspect
@@ -2755,10 +2774,13 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
                 w = sh * aspect
             w = max(120, int(round(w)))
             h = max(90, int(round(h)))
-            jx = ((si * 37 + k * 91) % 17 - 8) * 0.004 * W
-            jy = ((si * 13 + k * 29) % 11 - 5) * 0.005 * H
-            cx = ux0 + fx * uw + jx
+            jy = ((si * 13 + k * 29) % 11 - 5) * 0.006 * H
+            cx = cell_start + cell_w / 2
             cy = uy0 + fy * uh + jy
+            left_lim = cell_start + cell_gap / 2 + w / 2
+            right_lim = cell_end - cell_gap / 2 - w / 2
+            if left_lim <= right_lim:
+                cx = min(max(cx, left_lim), right_lim)
             cx = min(max(cx, ux0 + w / 2), ux1 - w / 2)
             cy = min(max(cy, uy0 + h / 2), uy1 - h / 2)
             mods.append({
