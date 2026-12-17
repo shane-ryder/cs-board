@@ -698,6 +698,257 @@ def align_scenes_to_word_timing(job_dir: Path, scenes: list[dict[str, Any]], dur
     return changed
 
 
+def _norm_char_stream(text: str) -> tuple[str, list[int]]:
+    chars: list[str] = []
+    idx: list[int] = []
+    for i, ch in enumerate(text):
+        low = ch.lower()
+        if low.isalnum() or low == "'":
+            chars.append(low)
+            idx.append(i)
+    return "".join(chars), idx
+
+
+def _find_quote_span(copy: str, quote: str, start_raw: int = 0) -> tuple[int, int] | None:
+    """Locate a quote in the narration, exact first then punctuation/space/case-insensitive."""
+    q = str(quote or "").strip().strip('"\'“”‘’')
+    if len(q) < 2:
+        return None
+    low = copy.lower()
+    at = low.find(q.lower(), start_raw)
+    if at >= 0:
+        return at, at + len(q)
+    norm_copy, nmap = _norm_char_stream(copy)
+    norm_q, _ = _norm_char_stream(q)
+    if len(norm_q) < 2:
+        return None
+    pos = norm_copy.find(norm_q)
+    while pos >= 0:
+        rs = nmap[pos]
+        re_ = nmap[pos + len(norm_q) - 1] + 1
+        if rs >= start_raw:
+            return rs, re_
+        pos = norm_copy.find(norm_q, pos + 1)
+    return None
+
+
+def _word_char_times(copy: str, events: list[dict[str, Any]]) -> list[tuple[int, float]]:
+    """Map Edge WordBoundary tokens to raw character positions in the narration."""
+    norm_copy, nmap = _norm_char_stream(copy)
+    cursor = 0
+    out: list[tuple[int, float]] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        w, _ = _norm_char_stream(str(ev.get("text") or ""))
+        if not w:
+            continue
+        at = norm_copy.find(w, cursor)
+        if at < 0:
+            continue
+        cursor = at + len(w)
+        out.append((nmap[at], float(ev.get("offset", 0.0))))
+    return out
+
+
+def _time_at_char(pairs: list[tuple[int, float]], raw_pos: int, default: float) -> float:
+    for p, t in pairs:
+        if p >= raw_pos:
+            return t
+    return default
+
+
+def build_narrative_context_plan(config: dict[str, Any], copy: str, duration: float, style: str,
+                                 character_context: str, job_id: str | None, job_dir: Path) -> list[dict[str, Any]] | None:
+    """Narrative-driven modules plan (replaces fixed 'every sentence = 3 elements' splitting).
+
+    LLM segments the narration into visual contexts (may span several consecutive sentences) and gives each
+    element a verbatim spoken trigger phrase. Triggers are mapped to Edge WordBoundary timestamps, so an
+    element starts drawing exactly when the narration reaches it, and a context/frame stays on screen until
+    the narration leaves that context. Element count is 1-4 per context and is chosen by the narration.
+    """
+    from scripts.add_key_text import clean_key_text
+    events: list[dict[str, Any]] = []
+    timing_path = job_dir / "word_timing.json"
+    if timing_path.exists():
+        try:
+            loaded = json.loads(timing_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                events = loaded
+        except Exception:
+            events = []
+    pairs = _word_char_times(copy, events) if events else []
+    is_en = copy_language(copy) == "en"
+    people_rule = (
+        "People are situational: whenever the narration involves human action or a human setting (work, production, "
+        "shopping, decisions, analysis, speaking), the element that needs a human must name that concrete person and action; "
+        "purely numerical/chart/map/object elements stay people-free, and never add an extra presenter/bystander/pet. "
+        "If an ordinary explainer/analyst is needed, use the same Western analyst (short brown hair, dark casual top) consistently."
+        if is_en else
+        "人物按语境需要：涉及人的行为或场景的元素必须写明具体人物与动作；纯数字/图表/地图/物体元素保持无人物，禁止擅自添加讲解者、路人或宠物。"
+    )
+    if is_en:
+        prompt = f"""You are the storyboard director for an English whiteboard explainer video. Design the visuals from the narration's own narrative beats — NOT from a fixed quota per sentence.
+
+Narration (<total {duration:.1f}s>):
+\"\"\"{copy}\"\"\"
+
+Break the narration into visual CONTEXT segments:
+- A context is one continuous frame/idea. It normally spans 1-3 consecutive sentences that keep describing the SAME setting, mechanism, comparison or logical step. Open a NEW context only when the narration clearly moves to a different subject, scene, question or step. Never switch context just because one sentence ended while the narration is still explaining the current frame.
+- Contexts must cover the whole narration in spoken order. Each next context's start_quote must be an EXACT VERBATIM substring copied from the narration, preferably the first words of a sentence where the new context starts. The first context starts with the very first words of the narration.
+- For each context give 1-8 elements, in the order the narration calls for them. Let the narration decide the number: 1 when one main visual says it, 2-3 for a short progression, 4-8 when the topic keeps going on the same setting/mechanism. The renderer lays a context out on one extended whiteboard canvas (3 elements per viewport area): past 3 elements it automatically pans/drags the canvas to new space while earlier drawings stay on the previous area. So do NOT open a new context just because there are many details — keep the SAME context/canvas while the same topic/setting continues, and open a new context only when the narration really moves to another topic/setting/idea. NEVER pad elements and do not invent objects the narration does not call for.
+- Each element is an object: {{"prompt": "<isolated concrete drawable English element, subject + action/object, no text/numbers/letters/signs/scenery>", "trigger_quote": "<EXACT VERBATIM phrase of 2-10 words from inside this context's narration, spoken exactly when this element should start being drawn>"}}.
+- trigger_quote must be an exact substring of the narration within this context (at/after start_quote and before the next context's start_quote). List elements in nondecreasing trigger order. If the narration introduces two elements with one phrase, they may reuse that same trigger_quote (they will draw one after the other).
+- Elements describe visible objects/actions only: never ask the image to print words/numbers/signs, never invent numbers/years/chart values. No scenery/background/ground line.
+- {people_rule}
+- key_text: short English on-screen keyword phrase (2-5 words, <=26 characters, no punctuation) summarizing the context.
+- context: one English sentence describing the whole visual context.
+
+Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_text": "...", "elements": [{{"prompt": "...", "trigger_quote": "..."}}]}}]}}"""
+    else:
+        prompt = f"""你是中文白板解说动画的分镜导演。请根据旁白自身的叙事语境来设计画面，不要按“每句固定 3 个元素”来切。
+
+旁白（总时长约 {duration:.1f} 秒）：
+\"\"\"{copy}\"\"\"
+
+把旁白划分成视觉“语境段”（context）：
+- 一个语境段对应同一幅连续画面/同一个意思，通常包含 1～3 个连续句子；只有当旁白明显切换到新的对象、场景、问题或逻辑步骤时才开新语境。绝不能因为一句话结束了就换画面——如果旁白仍在解释当前画面，就继续停留在当前语境。
+- 语境段必须按口播顺序完整覆盖旁白。每个后续语境段的 start_quote 必须是旁白中的逐字原文片段（最好从新语境开始的那句话开头起），第一段从旁白第一个字开始。
+- 每段给 1～8 个元素，按旁白提到的顺序排列；数量由叙事决定：一个主要画面就用 1 个，短推进用 2～3 个，同一话题/机制持续讲下去可用 4～8 个。渲染器会把一个语境段铺在一张加长白板画布上（每屏区域最多 3 个元素）：超过 3 个元素会自动拖拽/平移画布到新的空白区域，之前的画还留在原位。所以不要因为细节多就另开一段——只要话题/场景没变就保持在同一个语境段/同一张长画布上；只有旁白真的换到另一个话题、场景或意思时才开新语境。不要凑数，不要编造旁白没提到的物体。
+- 每个元素格式：{{"prompt": "<孤立、具体可画的中文元素，主体+动作/物体，不要文字、数字、招牌、场景>", "trigger_quote": "<本语境旁白中的逐字原文短语2～10词，念到这句时开始画这个元素>"}}。
+- trigger_quote 必须在本语境范围内（start_quote 之后、下一段 start_quote 之前）逐字出现；元素按 trigger 的时间顺序排列；同一句引出两个元素时可共用一个 trigger_quote（会依次画完）。
+- 只写可见的物体/动作，不要文字、数字、年份、图表数值、场景背景、地面线。
+- {people_rule}
+- key_text：4～10 个汉字的关键词，无标点，准确概括本语境。
+- context：一句中文说明整幅画面的意思。
+
+只返回 JSON：{{"contexts": [{{"start_quote": "...", "context": "...", "key_text": "...", "elements": [{{"prompt": "...", "trigger_quote": "..."}}]}}]}}"""
+    raw: dict[str, Any] | None = None
+    for attempt in range(3):
+        payload = provider_post(config, "responses", {"model": config["text_model"], "input": prompt}, job_id=job_id)
+        try:
+            data = parse_json_block(extract_response_text(payload))
+            if isinstance(data, dict) and isinstance(data.get("contexts"), list):
+                raw = data
+            elif isinstance(data, list):
+                raw = {"contexts": data}
+            if raw and raw.get("contexts"):
+                break
+        except Exception:
+            raw = None
+        raw = None
+    if not raw or not isinstance(raw.get("contexts"), list) or not raw["contexts"]:
+        return None
+    contexts = raw["contexts"]
+    # locate contexts sequentially in narration
+    located: list[dict[str, Any]] = []
+    cursor = 0
+    for ci, ctx in enumerate(contexts):
+        if not isinstance(ctx, dict):
+            continue
+        sq = str(ctx.get("start_quote") or "").strip()
+        span = _find_quote_span(copy, sq, 0 if ci == 0 else cursor + 1) if sq else None
+        if ci == 0:
+            start_pos = 0
+        elif span and span[0] > cursor:
+            start_pos = span[0]
+        else:
+            continue
+        els_raw = ctx.get("elements") or []
+        els: list[dict[str, str]] = []
+        for el in els_raw if isinstance(els_raw, list) else []:
+            if isinstance(el, dict):
+                pr = str(el.get("prompt") or el.get("element") or "").strip()
+                tg = str(el.get("trigger_quote") or el.get("trigger") or "").strip()
+            else:
+                pr, tg = str(el).strip(), ""
+            if pr:
+                els.append({"prompt": pr, "trigger_quote": tg})
+        if not els:
+            fallback = str(ctx.get("context") or ctx.get("key_text") or "main subject").strip()
+            els = [{"prompt": fallback, "trigger_quote": sq}]
+        located.append({"start_pos": start_pos, "ctx": ctx, "elements": els})
+        cursor = start_pos
+    if not located:
+        return None
+    # ensure strictly increasing starts & first 0
+    located.sort(key=lambda x: x["start_pos"])
+    starts_pos: list[int] = []
+    for item in located:
+        sp = item["start_pos"] if not starts_pos else max(item["start_pos"], starts_pos[-1] + 1)
+        starts_pos.append(sp)
+    starts_pos[0] = 0
+    n_ctx = len(located)
+    end_positions = starts_pos[1:] + [len(copy)]
+    total_ms = max(1000, int(round(duration * 1000)))
+    # context start times from word timestamps (fallback proportional)
+    if pairs:
+        start_times = [0.0] + [_time_at_char(pairs, pos, duration * pos / max(1, len(copy))) for pos in starts_pos[1:]]
+    else:
+        start_times = [duration * pos / max(1, len(copy)) for pos in starts_pos]
+    start_times[0] = 0.0
+    for i in range(1, n_ctx):
+        start_times[i] = max(start_times[i - 1] + 0.3, min(start_times[i], duration - 0.3))
+    end_times = start_times[1:] + [duration]
+    ms_bounds = [0] + [int(round(t * 1000)) for t in start_times[1:]] + [total_ms]
+    for i in range(1, len(ms_bounds)):
+        if ms_bounds[i] <= ms_bounds[i - 1]:
+            ms_bounds[i] = ms_bounds[i - 1] + 100
+    ms_bounds[-1] = max(total_ms, ms_bounds[-1])
+    scenes: list[dict[str, Any]] = []
+    for ci, item in enumerate(located):
+        ctx = item["ctx"]
+        sp, ep = starts_pos[ci], end_positions[ci]
+        text = copy[sp:ep].strip()
+        dur_s = (ms_bounds[ci + 1] - ms_bounds[ci]) / 1000.0
+        els = item["elements"][:8]
+        n = len(els)
+        prompts: list[str] = []
+        step_quotes: list[str] = []
+        trigger_rel: list[float | None] = []
+        for k, el in enumerate(els):
+            pr = el["prompt"]
+            tg = el.get("trigger_quote") or ""
+            prompts.append(pr)
+            matched = ""
+            rel: float | None = None
+            span = _find_quote_span(copy, tg, sp) if tg else None
+            if span and sp <= span[0] < ep:
+                matched = copy[span[0]:span[1]]
+                if pairs:
+                    abs_t = _time_at_char(pairs, span[0], start_times[ci] + dur_s * (k + 1) / (n + 1))
+                else:
+                    abs_t = start_times[ci] + dur_s * (span[0] - sp) / max(1, ep - sp)
+                rel = max(0.0, min(dur_s - 0.2, abs_t - start_times[ci]))
+            if rel is None:
+                rel = dur_s * (k + 0.6) / (n + 0.6)
+            step_quotes.append(matched)
+            trigger_rel.append(rel)
+        # monotonic starts with enough room to draw; last element finishes before context ends
+        starts: list[float] = []
+        max_start = max(0.05, dur_s - 1.0)
+        for k, rel in enumerate(trigger_rel):
+            st = max(0.05, float(rel) - 0.12)
+            if k > 0:
+                st = max(st, starts[-1] + 0.95)
+            st = min(st, max_start)
+            starts.append(round(st, 3))
+        scene = {
+            "_plan_mode": "narrative_context_v1",
+            "text": text,
+            "title": str(ctx.get("context") or "")[:120],
+            "key_text": clean_key_text(str(ctx.get("key_text") or ctx.get("context") or ""), 26 if copy_language(text) == "en" else 10),
+            "concept": str(ctx.get("context") or ""),
+            "elements": prompts,
+            "element_triggers": step_quotes,
+            "element_starts": starts,
+            "start_quote": str(ctx.get("start_quote") or ""),
+            "duration_ms": ms_bounds[ci + 1] - ms_bounds[ci],
+        }
+        scenes.append(scene)
+    return scenes
+
+
 def load_config() -> dict[str, Any]:
     STATE_DIR.mkdir(exist_ok=True)
     if not CONFIG_PATH.exists():
@@ -2829,7 +3080,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     mods_dir.mkdir(parents=True, exist_ok=True)
     tasks: list[tuple[int, int, dict[str, Any], str, Path]] = []
     for si, scene in enumerate(scenes, 1):
-        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:4]
+        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:8]
         if not labels:
             labels = [str(scene.get("concept") or scene.get("title") or "main subject")]
         for k, el in enumerate(labels, 1):
@@ -2884,33 +3135,60 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     uw, uh = ux1 - ux0, uy1 - uy0
     out_scenes: list[dict[str, Any]] = []
     for si, scene in enumerate(scenes, 1):
-        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:4]
+        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:8]
         if not labels:
             labels = [str(scene.get("concept") or scene.get("title") or "main subject")]
         n = len(labels)
         dur = int(scene["duration_ms"]) / 1000.0
-        slots = MODULE_SLOTS.get(n) or [( (i + 0.5) / n, 0.52) for i in range(n)]
-        # breathing rhythm: brief lead-in, a pause after each coloured element, longer tail hold
+        PAGE_CAP = 3                          # 3 elements per viewport page; more → long canvas
+        pages = max(1, (n + PAGE_CAP - 1) // PAGE_CAP)
+        canvas_w = W * pages
+        trig = scene.get("element_starts")
+        use_triggers = (
+            isinstance(trig, list) and len(trig) >= n
+            and all(isinstance(x, (int, float)) for x in trig[:n])
+        )
         lead_s = 0.18
         tail_reserve = 0.65 if color_mode == "scene" else 0.30
         hold_s = 0.45
         usable_dur = max(0.5, dur - lead_s - tail_reserve)
-        slice_s = usable_dur / n
+        slice_s = usable_dur / max(1, n)
+        starts_rel: list[float] = []
+        if use_triggers:
+            starts_rel = [max(0.05, float(x)) for x in trig[:n]]
+        else:
+            starts_rel = [round(lead_s + k * slice_s, 3) for k in range(n)]
+        # long-canvas pan: when narration triggers the first element of a new page, drag the canvas over
+        pan_events: list[dict[str, Any]] = []
+        for pg in range(1, pages):
+            first_k = pg * PAGE_CAP
+            pan_start = max(0.02, starts_rel[first_k] - 0.25)
+            pan_events.append({"t": round(pan_start, 3), "x": pg * W, "dur": 0.75})
+            for k in range(first_k, n):
+                # start drawing as the canvas begins moving, so the new page enters already being drawn
+                starts_rel[k] = round(max(starts_rel[k], pan_start + 0.08), 3)
+        for k in range(1, n):
+            if starts_rel[k] < starts_rel[k - 1] + 0.35:
+                starts_rel[k] = round(starts_rel[k - 1] + 0.35, 3)
         mods: list[dict[str, Any]] = []
         for k, el in enumerate(labels):
-            img = mods_dir / f"s{si:02d}_e{k + 1}.png"
-            aspect = _element_bbox_aspect(img)
-            fx, fy = slots[k]
-            weights = MODULE_CELL_WEIGHTS.get(n) or [1.0] * n
+            pg = k // PAGE_CAP
+            local = k % PAGE_CAP
+            page_labels = labels[pg * PAGE_CAP:(pg + 1) * PAGE_CAP]
+            npg = len(page_labels)
+            slots = MODULE_SLOTS.get(npg) or [((i + 0.5) / npg, 0.52) for i in range(npg)]
+            fx, fy = slots[local]
+            weights = MODULE_CELL_WEIGHTS.get(npg) or [1.0] * npg
             wsum = sum(weights)
             cell_gap = max(14, int(round(W * 0.018)))
-            # disjoint horizontal cells with slightly uneven widths; modules are fitted inside their cell
-            cell_start = ux0 + int(round(uw * sum(weights[:k]) / wsum))
-            cell_end = ux0 + int(round(uw * sum(weights[:k + 1]) / wsum))
+            # disjoint horizontal cells inside the page viewport; world x adds pg*W on the long canvas
+            cell_start = ux0 + int(round(uw * sum(weights[:local]) / wsum))
+            cell_end = ux0 + int(round(uw * sum(weights[:local + 1]) / wsum))
             cell_w = cell_end - cell_start
-            factor = [1.0, 0.92, 1.02, 0.96][k % 4]
+            factor = [1.0, 0.92, 1.02, 0.96][local % 4]
             sw = max(80, (cell_w - cell_gap) * factor)
             sh = uh * 0.86 * factor
+            aspect = _element_bbox_aspect(mods_dir / f"s{si:02d}_e{k + 1}.png")
             if aspect >= sw / sh:
                 w = sw
                 h = sw / aspect
@@ -2920,18 +3198,28 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             w = max(120, int(round(w)))
             h = max(90, int(round(h)))
             jy = ((si * 13 + k * 29) % 11 - 5) * 0.006 * H
-            cx = cell_start + cell_w / 2
+            cx_local = cell_start + cell_w / 2
             cy = uy0 + fy * uh + jy
             left_lim = cell_start + cell_gap / 2 + w / 2
             right_lim = cell_end - cell_gap / 2 - w / 2
             if left_lim <= right_lim:
-                cx = min(max(cx, left_lim), right_lim)
-            cx = min(max(cx, ux0 + w / 2), ux1 - w / 2)
+                cx_local = min(max(cx_local, left_lim), right_lim)
+            cx_local = min(max(cx_local, ux0 + w / 2), ux1 - w / 2)
             cy = min(max(cy, uy0 + h / 2), uy1 - h / 2)
+            cx_world = pg * W + cx_local
+            st = round(starts_rel[k], 3)
+            if use_triggers:
+                if k + 1 < n:
+                    nxt = max(st + 0.95, starts_rel[k + 1])
+                    maxdraw = max(0.35, nxt - st - 0.12)
+                else:
+                    maxdraw = max(0.35, dur - st - tail_reserve)
+                maxdraw_val = round(maxdraw, 3)
+            else:
+                maxdraw_val = round(max(0.4, slice_s - hold_s), 3)
             mods.append({
-                "image": f"mods/{img.name}", "cx": int(round(cx)), "cy": int(round(cy)),
-                "w": w, "start": round(lead_s + k * slice_s, 3),
-                "maxdraw": round(max(0.4, slice_s - hold_s), 3),
+                "image": f"mods/s{si:02d}_e{k + 1}.png", "cx": int(round(cx_world)), "cy": int(round(cy)),
+                "w": w, "start": st, "maxdraw": maxdraw_val,
             })
         ops: list[dict[str, Any]] = []
         if include_key_text:
@@ -2941,11 +3229,20 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
                             "size": max(30, int(round(H * 0.055))), "color": ink, "bold": True,
                             "anchor": "mm", "t0": 0.0, "t1": round(dur, 3), "instant": True})
         out_scenes.append({"sid": f"S{si}", "dur": dur, "mods": mods, "ops": ops,
+                           "canvas_w": canvas_w, "pan": pan_events,
                            "color_group": color_mode == "scene"})
+    trans_pool = ["fade", "slide_left", "slide_up", "drag_left", "slide_right", "drag_down",
+                  "zoom_fade", "drag_up", "slide_down", "fade", "drag_right", "slide_left"]
+    transitions: list[dict[str, Any]] = []
+    for bi in range(max(0, len(out_scenes) - 1)):
+        tp = trans_pool[bi % len(trans_pool)]
+        tdur = 0.85 if tp.startswith("drag") else (0.65 if tp in ("fade", "zoom_fade") else 0.70)
+        transitions.append({"type": tp, "dur": tdur})
     plan = {
         "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
         "color_mode": color_mode, "line_detail": (line_detail if line_detail in {"light", "standard", "detailed", "full"} else "detailed"),
         "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1400.0, "scenes": out_scenes,
+        "transitions": transitions,
     }
     atomic_write_json(job_dir / "modules-plan.json", plan)
     update_job(job_id, checkpoint="modules_plan", progress=78)
@@ -3007,6 +3304,26 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
                     scenes = saved_plan
             except (OSError, json.JSONDecodeError):
                 scenes = []
+        use_narrative_modules = (
+            not infographic and render_mode == "elements"
+            and os.environ.get("CS_BOARD_MODULES", "1").strip() != "0"
+        )
+        if use_narrative_modules:
+            has_narrative_marker = bool(scenes) and all(
+                isinstance(sc, dict) and sc.get("_plan_mode") == "narrative_context_v1" for sc in scenes)
+            if not has_narrative_marker:
+                begin_phase(job_id, "planning", "内容结构", "正在按叙事语境与台词触发点规划画面", 25)
+                try:
+                    narr_scenes = build_narrative_context_plan(
+                        config, copy, duration, style, character_context, job_id, job_dir)
+                except Exception as exc:
+                    print(f"[narrative-plan] failed, fallback to legacy plan: {exc}", flush=True)
+                    narr_scenes = None
+                if narr_scenes:
+                    scenes = narr_scenes
+                    ensure_job_active(job_id)
+                    atomic_write_json(plan_path, scenes)
+                    update_job(job_id, scenes=len(scenes), boards=len(scenes), checkpoint="plan_done")
         if not scenes:
             begin_phase(job_id, "planning", "内容结构", "正在浓缩中心句、列出关键词并规划 PPT 页面", 25)
             scenes = make_plan(config, copy, duration, style, character_context, job_id, infographic, phrase_timeline)
@@ -3014,6 +3331,8 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
             atomic_write_json(plan_path, scenes)
         else:
             begin_phase(job_id, "planning", "内容结构", "已恢复 PPT 内容结构", 27)
+        narrative_marked = bool(scenes) and all(
+            isinstance(sc, dict) and sc.get("_plan_mode") == "narrative_context_v1" for sc in scenes)
         if infographic:
             begin_phase(job_id, "deck", "Remotion PPT", "正在把页面结构和关键词绑定到短语时间", 31)
             from scripts.semantic_timeline import build_deck_timeline
@@ -3045,9 +3364,9 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
                 } for index, scene in enumerate(scenes, 1)],
             })
             scenes_per_image = 1
-        elif fit_scene_durations(scenes, duration):
+        elif not narrative_marked and fit_scene_durations(scenes, duration):
             atomic_write_json(plan_path, scenes)
-        if not infographic and align_scenes_to_word_timing(job_dir, scenes, duration, copy):
+        if not infographic and not narrative_marked and align_scenes_to_word_timing(job_dir, scenes, duration, copy):
             atomic_write_json(plan_path, scenes)
         if not infographic and render_mode == "elements" and os.environ.get("CS_BOARD_MODULES", "1").strip() != "0":
             update_job(job_id, duration=duration, scenes=len(scenes), boards=len(scenes), checkpoint="plan_done")
@@ -4585,6 +4904,14 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
         src_style = str(source.get("style") or "")
         if src_style:
             mp["style_override"] = module_style_override(src_style)
+        for sc in mp.get("scenes") or []:
+            if isinstance(sc, dict):
+                sc.setdefault("canvas_w", mp.get("width", 1440))
+                sc.setdefault("pan", [])
+        if not mp.get("transitions"):
+            pool = ["fade", "slide_left", "slide_up", "drag_left", "slide_right", "drag_down", "zoom_fade", "drag_up"]
+            mp["transitions"] = [{"type": pool[i % len(pool)], "dur": 0.85 if pool[i % len(pool)].startswith("drag") else 0.70}
+                                 for i in range(max(0, len(mp.get("scenes") or []) - 1))]
         atomic_write_json(target_dir / "modules-plan.json", mp)
     now = time.time()
     with LOCK:

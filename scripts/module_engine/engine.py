@@ -247,6 +247,7 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
     """scenes: list of {dur, mods: [(path,cx,cy,w,start[,maxdraw])], ops: [...]} → adds `prepared`."""
     for sc in scenes:
         d = sc["dur"]
+        canvas_w = int(round(float(sc.get("canvas_w") or W)))
         mods = []
         for tup in sc["mods"]:
             path, cx, cy, w, start = tup[:5]
@@ -258,7 +259,7 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
                 a = prep_asset(path, max(20, int(a["w"] * scale)), style, detail)
             ox = int(round(cx - a["w"] / 2))
             oy = int(round(cy - a["h"] / 2))
-            ox = max(0, min(W - a["w"], ox))
+            ox = max(0, min(max(W, canvas_w) - a["w"], ox))
             oy = max(0, min(H - a["h"], oy))
             total = a["total_len"]
             draw_dur = max(min_draw, min(max_draw, total / speed))
@@ -376,9 +377,34 @@ def draw_pen(img, x, y, pen):
     d.polygon(q3, fill=pc)
 
 
+def _camera_x_at(sc, lt):
+    """Camera left-x along an optional long canvas; pan keyframes ease smoothly."""
+    x = float(sc.get("cam_start", 0.0) or 0.0)
+    for p in sc.get("pan") or []:
+        if not isinstance(p, dict):
+            continue
+        t0 = float(p.get("t", 0.0))
+        dur = max(0.05, float(p.get("dur", 0.75)))
+        tx = float(p.get("x", x))
+        if lt >= t0 + dur:
+            x = tx
+            continue
+        if lt > t0:
+            q = (lt - t0) / dur
+            e = q * q * (3.0 - 2.0 * q)
+            x = x + (tx - x) * e
+        break
+    return x
+
+
 def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
-    """Render one frame of a prepared scene at local time `lt` (seconds)."""
-    out = base_frame(style, W, H).copy()
+    """Render one frame of a prepared scene at local time `lt` (seconds).
+
+    Long-canvas scenes draw on a widened canvas (canvas_w) and crop a WxH viewport at the
+    camera position (pan keyframes); titles/ops stay fixed to the viewport.
+    """
+    canvas_w = max(int(W), int(round(float(sc.get("canvas_w") or W))))
+    out = base_frame(style, canvas_w, H).copy()
     ink = tuple(style["palette"]["ink"])
     ink_np = np.array(ink, dtype=np.uint8)
     bg = tuple(style["palette"]["bg"])
@@ -404,7 +430,11 @@ def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
             sub[a["bold"]] = ink_np
         else:
             sub[fg] = a["final"][fg]
+    cam_x = int(round(_camera_x_at(sc, lt)))
+    cam_x = max(0, min(canvas_w - W, cam_x))
     img = Image.fromarray(out)
+    if canvas_w > W or cam_x > 0:
+        img = img.crop((cam_x, 0, cam_x + W, H))
     d = ImageDraw.Draw(img)
     for op in sc.get("ops", []):
         if op["kind"] == "box" and lt >= op["t"]:
@@ -420,7 +450,7 @@ def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
             d.text((op["x"], op["y"]), s, font=fonts.get(op["size"], op["bold"]),
                    fill=tuple(op["color"]), anchor=op["anchor"])
     if pen is not None:
-        draw_pen(img, pen[0], pen[1], style["pen"])
+        draw_pen(img, pen[0] - cam_x, pen[1], style["pen"])
     return img
 
 
@@ -482,14 +512,54 @@ def dump_layout(scenes, path):
         json.dump(data, f, indent=1)
 
 
+def transition_frame(prev_img, next_img, kind, p, W, H, bg):
+    """Compose a transition between final prev frame and live next frame; p in 0..1."""
+    p = max(0.0, min(1.0, float(p)))
+    kind = str(kind or "fade").lower()
+    e = p * p * (3.0 - 2.0 * p)
+    if kind in ("fade", "fade_in", "fade_out"):
+        return Image.blend(prev_img, next_img, e)
+    base = Image.new("RGB", (W, H), bg)
+    if kind in ("zoom_fade", "zoom"):
+        z = 1.0 + 0.06 * e
+        sw, sh = int(round(W * z)), int(round(H * z))
+        pz = prev_img.resize((sw, sh), Image.BILINEAR)
+        pz = pz.crop(((sw - W) // 2, (sh - H) // 2, (sw - W) // 2 + W, (sh - H) // 2 + H))
+        return Image.blend(pz, next_img, e)
+    dx, dy = 0.0, 0.0
+    if kind in ("slide_left", "drag_left", "pan_left"):
+        dx = -W
+        if kind.startswith("drag"):
+            dy = -0.05 * H
+    elif kind in ("slide_right", "drag_right", "pan_right"):
+        dx = W
+        if kind.startswith("drag"):
+            dy = 0.05 * H
+    elif kind in ("slide_up", "drag_up", "pan_up"):
+        dy = -H
+        if kind.startswith("drag"):
+            dx = 0.05 * W
+    elif kind in ("slide_down", "drag_down", "pan_down"):
+        dy = H
+        if kind.startswith("drag"):
+            dx = -0.05 * W
+    else:
+        return Image.blend(prev_img, next_img, e)
+    base.paste(prev_img, (int(round(dx * e)), int(round(dy * e))))
+    base.paste(next_img, (int(round(-dx * (1.0 - e))), int(round(-dy * (1.0 - e)))))
+    return base
+
+
 def render_video(scenes, out_path, audio_path=None, style=None, fonts=None, W=1920, H=1080, FPS=24,
-                 lead=0.4, gap=0.5, tail=1.0, crf=20, log_every=600):
+                 lead=0.4, gap=0.5, tail=1.0, crf=20, log_every=600, transitions=None):
     """Render all prepared scenes to mp4 with ffmpeg (libx264 + optional AAC narration)."""
     if style is None:
         raise ValueError("style is required")
     fonts = fonts or FontBook()
     starts, total = timeline(scenes, lead, gap, tail)
     n = int(round(total * FPS))
+    trans = transitions if isinstance(transitions, list) else []
+    prev_final_cache = {}
     print(f"total {total:.2f}s frames {n}", flush=True)
     cmd = ["ffmpeg", "-y", "-loglevel", "error",
            "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
@@ -505,19 +575,46 @@ def render_video(scenes, out_path, audio_path=None, style=None, fonts=None, W=19
     t0 = time.time()
     si = 0
     base_blank = None
+    bg = tuple(style["palette"]["bg"])
     for fi in range(n):
         t = fi / FPS
-        while si < len(scenes) - 1 and t >= starts[si] + scenes[si]["dur"] + gap:
-            si += 1
-        lt = t - starts[si]
-        if lt < 0:
-            if base_blank is None:
-                base_blank = Image.fromarray(base_frame(style, W, H))
-            im = base_blank
+        tr_im = None
+        for k in range(len(scenes) - 1):
+            tr = trans[k] if k < len(trans) and isinstance(trans[k], dict) else None
+            if not tr:
+                continue
+            tdur = max(0.2, float(tr.get("dur", 0.75)))
+            b = starts[k] + scenes[k]["dur"]
+            a0 = b - tdur * 0.5
+            if a0 <= t < b + tdur * 0.5:
+                p_frac = (t - a0) / tdur
+                prev_im = prev_final_cache.get(k)
+                if prev_im is None:
+                    prev_im = render_scene_frame(scenes[k], scenes[k]["dur"], style, fonts, W, H)
+                    prev_final_cache[k] = prev_im
+                nlt = t - starts[k + 1]
+                if nlt < 0:
+                    if base_blank is None:
+                        base_blank = Image.fromarray(base_frame(style, W, H))
+                    next_im = base_blank
+                else:
+                    next_im = render_scene_frame(scenes[k + 1], min(nlt, scenes[k + 1]["dur"]), style, fonts, W, H)
+                tr_im = transition_frame(prev_im, next_im, str(tr.get("type") or "fade"), p_frac, W, H, bg)
+                break
+        if tr_im is not None:
+            im = tr_im
         else:
-            if lt > scenes[si]["dur"]:
-                lt = scenes[si]["dur"]
-            im = render_scene_frame(scenes[si], lt, style, fonts, W, H)
+            while si < len(scenes) - 1 and t >= starts[si] + scenes[si]["dur"] + gap:
+                si += 1
+            lt = t - starts[si]
+            if lt < 0:
+                if base_blank is None:
+                    base_blank = Image.fromarray(base_frame(style, W, H))
+                im = base_blank
+            else:
+                if lt > scenes[si]["dur"]:
+                    lt = scenes[si]["dur"]
+                im = render_scene_frame(scenes[si], lt, style, fonts, W, H)
         proc.stdin.write(im.tobytes())
         if log_every and fi % log_every == 0:
             el = time.time() - t0

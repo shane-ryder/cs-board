@@ -97,7 +97,8 @@ def main() -> int:
                     o[key] = tuple(o[key])
             ops.append(o)
         scenes.append({"sid": str(sc.get("sid", f"S{i}")), "dur": float(sc["dur"]), "mods": mods, "ops": ops,
-                       "color_group": bool(sc.get("color_group"))})
+                       "color_group": bool(sc.get("color_group")),
+                       "canvas_w": sc.get("canvas_w"), "pan": sc.get("pan") or [], "cam_start": sc.get("cam_start", 0.0)})
     if not scenes:
         raise RuntimeError("modules plan contains no scenes")
 
@@ -117,6 +118,7 @@ def main() -> int:
         gap=float(plan.get("gap", 0.0)),
         tail=float(plan.get("tail", 0.0)),
         crf=int(plan.get("crf", 20)),
+        transitions=plan.get("transitions"),
     )
     print(f"OUTPUT={args.output}", flush=True)
     return 0
