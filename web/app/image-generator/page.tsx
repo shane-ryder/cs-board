@@ -28,6 +28,7 @@ type StyleOption={
 };
 
 const builtinStyles:StyleOption[]=[
+  {id:"builtin-fine-ink-flat",name:"极简细线平涂",image:"/styles/fine-ink-flat.webp",description:"细线描边 · 低饱和平涂 · 清爽留白",recipe:"fine-line flat explainer illustration, crisp thin dark ink outlines about 0.3mm fineliner, flat muted color blocks — burnt orange, dusty light blue, sage green, warm sand and soft grey, plain warm off-white paper background, clean readable shapes, slight hand-drawn wobble, generous white space; no thick marker lines, no gradients, no 3D, no photorealism",badge:"新增",builtin:true},
   {id:"builtin-minimal-whiteboard",name:"极简粗线简笔白板风",image:"/styles/minimal-whiteboard.webp",description:"粗黑线 · 少量配色 · 清爽留白",recipe:"minimal whiteboard illustration, bold black outlines, generous white space, restrained color accents, clean hand-drawn educational visual",builtin:true},
   {id:"builtin-business-doodle",name:"极简商务涂鸦风",image:"/styles/business-doodle.webp",description:"几何图表 · 蓝绿配色 · 专业克制",recipe:"minimal business doodle illustration, geometric diagrams, blue and green accent palette, clean editorial layout, restrained professional visual language",builtin:true},
   {id:"builtin-warm-pencil",name:"暖米黄素描白板风",image:"/styles/warm-pencil.webp",description:"铅笔排线 · 纸张质感 · 温暖细腻",recipe:"warm cream paper, graphite pencil hatching, soft hand-drawn contours, subtle paper grain, intimate editorial sketchbook feeling",builtin:true},

@@ -20,6 +20,7 @@ const countScriptUnits=(text:string)=>Math.max(1,(text.match(/[^。！？!?；;\
 const estimateMinutes=(text:string)=>Math.max(1/8,text.trim().length/250);
 const estimateSceneCount=(text:string)=>Math.max(1,Math.min(countScriptUnits(text),Math.max(1,Math.floor(estimateMinutes(text)*8))));
 const builtinStyleOptions:StyleOption[]=[
+ {id:"builtin-fine-ink-flat",name:"极简细线平涂",image:"/styles/fine-ink-flat.webp",desc:"细线描边 · 低饱和平涂 · 清爽留白",badge:"新增",builtin:true},
  {id:"builtin-minimal-whiteboard",name:"极简粗线简笔白板风",image:"/styles/minimal-whiteboard.webp",desc:"粗黑线 · 少量配色 · 清爽留白",builtin:true},
  {id:"builtin-business-doodle",name:"极简商务涂鸦风",image:"/styles/business-doodle.webp",desc:"几何图表 · 蓝绿配色 · 专业克制",builtin:true},
  {id:"builtin-warm-pencil",name:"暖米黄素描白板风",image:"/styles/warm-pencil.webp",desc:"铅笔排线 · 纸张质感 · 温暖细腻",builtin:true},

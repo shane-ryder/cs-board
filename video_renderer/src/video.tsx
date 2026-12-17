@@ -11,6 +11,7 @@ const palette = (style:string):Palette => {
   if (style === '赛博霓虹漫画风') return {paper:'#18191c',ink:'#efe8d3',muted:'#aca99e',accent:'#31e2dc',second:'#b14d97',line:'#5f584b'};
   if (style === '爆款高热吸睛风') return {paper:'#fce042',ink:'#23201d',muted:'#5b3d2d',accent:'#e5412a',second:'#235bb2',line:'#5b3d2d'};
   if (style === '极简商务涂鸦风') return {paper:'#f4f7f6',ink:'#1f3542',muted:'#5d6f71',accent:'#2268aa',second:'#268974',line:'#adbcbb'};
+  if (style === '极简细线平涂') return {paper:'#faf7f0',ink:'#1e2937',muted:'#626e7c',accent:'#e26e1e',second:'#8fa7bf',line:'#d9d2c4'};
   if (style === '极简粗线简笔白板风') return {paper:'#fdfcf8',ink:'#232321',muted:'#696860',accent:'#e1662f',second:'#315cb2',line:'#c6c3b8'};
   if (style === '粗线扁平国风卡通') return {paper:'#f7eedb',ink:'#373028',muted:'#695b4d',accent:'#b13e2b',second:'#356754',line:'#c2ab8b'};
   if (style === '清新治愈手账风') return {paper:'#fcf7eb',ink:'#434841',muted:'#737769',accent:'#d6796f',second:'#6f916f',line:'#cdc2ae'};

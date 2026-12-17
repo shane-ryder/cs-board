@@ -46,6 +46,9 @@ def palette(style: str) -> dict[str, tuple[int, int, int]]:
     if style == "极简商务涂鸦风":
         return {"paper": (244, 247, 246), "ink": (31, 53, 66), "muted": (93, 111, 113),
                 "accent": (34, 104, 170), "second": (38, 137, 116), "line": (173, 188, 187)}
+    if style == "极简细线平涂":
+        return {"paper": (250, 247, 240), "ink": (30, 41, 55), "muted": (98, 110, 124),
+                "accent": (226, 110, 30), "second": (143, 167, 191), "line": (217, 210, 196)}
     if style == "极简粗线简笔白板风":
         return {"paper": (253, 252, 248), "ink": (35, 35, 33), "muted": (105, 104, 96),
                 "accent": (225, 102, 47), "second": (49, 92, 178), "line": (198, 195, 184)}
