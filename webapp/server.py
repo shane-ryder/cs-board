@@ -812,7 +812,7 @@ Design the visuals like a sparse, long-hold whiteboard explainer (reference rhyt
 - Each context has only 2-4 elements total (maximum 5), shown as one growing board. One element = one visual group (may combine a subject and its closely related objects, e.g. a tax office with a large coin pile). Count is driven by the narration: 1-2 if it only needs one main visual, 2-4 for a clear progression. Do NOT give an element for every sentence and NEVER pad to 3. Most sentences add nothing new.
 - Add a new element only when the narration first mentions a CONCRETE object, number, tax/example or a clear visual turn — then that icon stays on the board for all following explanations. Do not invent objects the narration does not call for.
 - Space the element triggers: leave a real dwell between elements — in a 30-60 second narration, trigger spacing should normally be 4-8 seconds (at least 3 seconds apart); never place two distinct elements within 3 seconds. If the narration lists several items in one breath, combine them into ONE compound element (e.g. "five coloured tax-period blocks in a row") instead of many elements.
-- Each element is an object: {{"prompt": "<isolated concrete drawable English element, subject + action/objects, no text/numbers/letters/signs/scenery>", "trigger_quote": "<EXACT VERBATIM phrase of 2-10 words from inside this context's narration, spoken when this element should start being drawn>"}}.
+- Each element must be ONE simple flat-icon-like subject: a single person OR a single building OR a single coin pile OR a single object/machine, with at most ONE minimal prop. Do NOT write compound group scenes (no "two people with coins and buildings", no crowd, no desk full of items). Keep the description short and essential. Format: {{"prompt": "<simple isolated drawable English subject, at most one prop, no text/numbers/letters/signs/scenery>", "trigger_quote": "<EXACT VERBATIM phrase of 2-10 words from inside this context's narration, spoken when this element should start being drawn>"}}.
 - trigger_quote must be an exact substring of the narration within this context (at/after start_quote and before the next context's start_quote); list elements in nondecreasing trigger order.
 - Elements describe visible objects/actions only: never ask the image to print words/numbers/signs, never invent numbers/years/chart values. No scenery/background/ground line.
 - {people_rule}
@@ -834,7 +834,7 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
 - 每块板总共只放 2～4 个元素（最多 5 个），像图标逐步累积。每个元素=一组画面（可以是一个主体加上与它紧密相关的一组物件，如“税务局+大堆税币”）。数量由叙事决定：只讲一个主体就 1～2 个，有推进用 2～4 个；**不要每句配一个，也不要凑满 3 个**，大多数句子不新增元素。
 - 只有旁白第一次说到**具体物件、数字、税种或例子 / 明确的画面转折**时才加一个元素；加完之后它在后面的解释里一直留在板上。不要编造旁白没提到的物体。
 - 元素触发要留停顿：30～60 秒的旁白里，元素触发间隔通常应 4～8 秒（至少隔 3 秒），绝不把两个不同元素放在 3 秒以内；如果旁白一口气列举多个东西，就合并成 ONE 个组合元素（例如“一排代表五个时期的彩色方块”），不要拆成很多个。
-- 每个元素格式：{{"prompt": "<孤立、具体可画的中文元素，主体+动作/物件，不要文字、数字、招牌、场景>", "trigger_quote": "<本语境旁白中的逐字原文短语2～10词，念到这句时开始画这个元素>"}}。
+- 每个元素必须是一个**简单的扁平图标式主体**：一个人、或一栋建筑、或一堆硬币、或一个器物/机器，最多加一个简单道具；不要写成组合大场景（不要“两个人+金币+建筑+柜台”这种堆叠），不要人群，不要写满桌面物件；描述要短、只留本质形状。格式：{{"prompt": "<孤立、简单可画的中文主体，最多一个道具，不要文字、数字、招牌、场景>", "trigger_quote": "<本语境旁白中的逐字原文短语2～10词，念到这句时开始画这个元素>"}}。
 - trigger_quote 必须在本语境范围内（start_quote 之后、下一段 start_quote 之前）逐字出现；元素按 trigger 时间顺序排列。
 - 只写可见的物体/动作，不要文字、数字、年份、图表数值、景背景、地面线。
 - {people_rule}
@@ -3069,8 +3069,11 @@ def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str
             f"Show only this subject (or tightly related objects that belong to it), centered with wide empty margins on a flat uniform plain light background; "
             f"no scenery, no ground line, no shadow, no frame. Art style: {brief} "
             "Do not add any presenter, bystander, pet, flag or extra object that is not mentioned in the subject above. "
-            "Keep the drawing clean and simple: basic facial features (eyes, nose, simple mouth; glasses if the subject wears them) "
-            "and simply outlined windows/doors on buildings are good, but omit clothing folds, hatching, texture, tiny decorations and ornate detail. "
+            "Render as a VERY SIMPLE flat icon: one main subject with at most one minimal prop; large clean shapes, FEW strokes, minimal interior detail. "
+            "If a person: only basic facial features (eyes, nose, simple mouth; glasses if mentioned) and simple hair/clothes. "
+            "If a building: simple outline with a few simply outlined windows/doors. "
+            "Omit clothing folds, texture, hatching, patterns, shading, tiny decorations, crowds, scenery and background. "
+            "The picture must read clearly at small size and be drawable with only a few strokes. "
             "Draw NO text, letters, digits, numbers, labels, signs, logos, watermarks, stamps or Chinese characters anywhere. "
             "Leave the top 14 percent of the canvas empty. This is a frame for an English-language explainer video."
         )
@@ -3079,7 +3082,9 @@ def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str
     brief = element_style_recipe(style)
     return (f"画一张孤立元素的插画：{subject}。只画这一个主体（或与它紧密相关的小组合），居中、四周留出大片空白，纯色平整浅色背景；"
             f"无场景、无地面、无投影、无边框。画风：{brief} {char_rule}"
-            "画面保持简洁：保留基本五官（眼睛、鼻子、简单的嘴；戴眼镜才画眼镜）和建筑物的简化窗/门，但省略衣服褶皱、排线、纹理、微小装饰和繁复细节。"
+            "画成极简单的扁平图标：一个主体、最多一个简单道具；大色块、大形状、只有少数几笔线条和最少内部细节。"
+            "人物只画五官（眼睛、鼻子、简单的嘴；戴眼镜才画眼镜）和简单的头发/衣服；建筑只画外轮廓和几个简单窗/门。"
+            "省略衣服褶皱、纹理、排线、花纹、阴影、微小装饰、人群、场景和背景；小尺寸下也要一眼看清、只用几笔能画出来。"
             "画面中不要出现任何文字、字母、数字、标签、招牌、水印、印章或中文；画布顶部约 14% 留空。")
 
 def _element_bbox_aspect(path: Path) -> float:
