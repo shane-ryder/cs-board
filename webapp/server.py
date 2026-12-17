@@ -147,11 +147,11 @@ STYLE_PRESETS = {
         "禁止摄影写实、光滑塑料 3D、扁平矢量图标、儿童贴纸、霓虹科技 UI、文字、Logo、水印和图标堆砌。"
     ),
     "漫画墨线解释风": (
-        "暖灰米白纸张背景，使用自信、粗细有变化的黑色漫画墨线；灰面和阴影只用经典圆点半色调，不用柔和渐变。"
-        "黑白灰为主体，固定暖黄色只用于边牧或关键物件，每张图最多再使用两种低饱和语义色：蓝色表示输入或内容，"
-        "橙色表示行动、警告或成本，紫色表示过程，绿色表示成功或完成。关系必须用具体物件、路径、状态变化和重复材料证明，"
-        "不能靠装饰图标凑数。原文需要通用角色时才使用戴细圆框眼镜的圆头极简线人，胖胖的暖黄边牧只作合适的陪伴角色；"
-        "抽象机制页优先画物件和状态，不强塞人物。禁止 3D、摄影写实、光滑渐变、通用卡片网格、仪表盘、杂乱装饰、Logo 和水印。"
+        "暖米白纸张背景，使用清爽细黑墨线（深灰蓝色、粗细略有变化的0.3毫米手绘墨线），"
+        "大面积米白/白色留白；上色以浅淡平涂为主（雾蓝、浅橙、暖黄、鼠尾草绿、浅灰），"
+        "仅用少量低饱和橙或蓝作重点色；关系用具体物件和动作说明，不靠装饰图标凑数；"
+        "整体明亮、通透、干净，禁止大块黑色填充、黑色网点/半调阴影、重灰阴影、3D、写实摄影、光滑渐变、"
+        "通用卡片网格、仪表盘、杂乱装饰、Logo 和水印。"
     ),
     "3D黏土趣味风": (
         "可爱的三维黏土动画场景，圆润玩具化比例，可见细微手作指纹，"
@@ -2597,7 +2597,7 @@ MODULE_STYLE_OVERRIDES: dict[str, dict[str, Any]] = {
     "清新治愈手账风": {"palette": {"bg": [250, 246, 238], "ink": [84, 72, 60], "accent": [120, 160, 120]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 1}},
     "复古报纸拼贴风": {"palette": {"bg": [232, 222, 200], "ink": [44, 36, 28], "accent": [170, 80, 50]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
     "纸感隐喻拼贴风": {"palette": {"bg": [238, 229, 211], "ink": [56, 46, 36], "accent": [180, 90, 60]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
-    "漫画墨线解释风": {"palette": {"bg": [248, 247, 242], "ink": [18, 20, 26], "accent": [40, 130, 170]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "漫画墨线解释风": {"palette": {"bg": [250, 247, 240], "ink": [45, 55, 72], "accent": [40, 130, 170]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 1}},
     "3D黏土趣味风": {"palette": {"bg": [248, 242, 232], "ink": [42, 52, 70], "accent": [226, 110, 30]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
     "赛博霓虹漫画风": {"palette": {"bg": [12, 14, 32], "ink": [120, 235, 255], "accent": [255, 90, 180]}, "ink_mode": "light_on_dark", "line": {"draw_dilate": 1, "bold_dilate": 2}},
 }
@@ -2651,7 +2651,7 @@ STYLE_RECIPE_EN: dict[str, str] = {
     "清新治愈手账风": "Cream white paper; soft rounded hand-drawn lines; low-saturation watercolour in sage green, peach pink, butter yellow and sky blue; a few washi tapes, stickers and botanical touches; airy warm healing lifestyle journal feel with whitespace; no heavy black lines or high-contrast business charts.",
     "复古报纸拼贴风": "Warm grey newsprint background; black ink subjects, vintage red accent blocks, halftone dots, silkscreen grain and torn-paper edges; people and objects look cut out and re-collaged; bold gritty editorial magazine feel; no smooth gradients or modern flat infographics.",
     "纸感隐喻拼贴风": "Warm off-white handmade paper with visible fibres, torn edges, slight creases and hand-cut marks; subjects built from layered paper cut-outs with soft drop shadows; adult cartoon proportions, round white eyes and tiny black pupils; limited palette of beige, charcoal, deep grey, warm grey, coral red and dusty pink, gold-yellow only for key turns; one clear main structure or metaphor per image, generous whitespace; no photorealism, glossy 3D, flat vector icons, children's stickers, neon UI, text, logos or watermark.",
-    "漫画墨线解释风": "Warm grey off-white paper background; confident black comic ink lines with varied line weight; grey tones and shading only with classic halftone dots, no soft gradients; black/white/grey dominant with at most two muted semantic colours per image (blue = input/content, orange = action/warning/cost, purple = process, green = success/done); relationships shown through concrete objects, paths and material changes, not decorative icons; no 3D, photorealism, smooth gradients, generic card grids, dashboards, clutter, logos or watermarks.",
+    "漫画墨线解释风": "Warm off-white paper background; clean delicate dark slate ink outlines (about 0.3 mm, slight hand-drawn variation); mostly light white/cream space; light flat pastel fills (dusty blue, pale orange, warm yellow, sage green, light grey) with only small muted orange or blue accents; bright airy tidy look; no large black fills, no halftone/black dot shading, no heavy grey shadows, no 3D, photorealism, gradients, dashboard clutter, logos or watermarks.",
     "3D黏土趣味风": "Cute 3D clay stop-motion style; rounded toy-like proportions with subtle fingerprints; soft coral orange, teal, bright yellow and cream palette; warm studio lighting and gentle shadows; clear main subject; no 2D line art or photorealistic materials.",
     "赛博霓虹漫画风": "Deep indigo to black background; cyan and magenta neon rim light; purple gradients and bold black comic outlines; restrained speed lines, holographic geometric shapes and futuristic creator-studio mood; dynamic dramatic composition while keeping faces and key objects clearly readable.",
 }
@@ -2668,7 +2668,7 @@ STYLE_BRIEF_EN: dict[str, str] = {
     "清新治愈手账风": "soft rounded hand-drawn lines, low-saturation watercolour in sage green, peach pink, butter yellow and sky blue on cream paper, light journal doodle feel.",
     "复古报纸拼贴风": "warm grey newsprint, black ink with vintage red accents, halftone dots and torn-paper collage edges, retro editorial print feel.",
     "纸感隐喻拼贴风": "layered hand-cut paper collage with torn edges, subtle drop shadows, muted beige charcoal and coral palette, adult picture-book papercraft feel.",
-    "漫画墨线解释风": "confident black comic ink lines with varied weight on warm off-white paper, classic halftone dot shadows, black-and-white with at most two muted accent colours (blue, orange, purple or green), editorial explainer look.",
+    "漫画墨线解释风": "clean delicate dark slate ink outlines on warm off-white paper, mostly white space with pale flat pastel fills (dusty blue, pale orange, warm yellow, sage green, light grey) and small muted orange/blue accents; bright, airy, light editorial explainer look; no large black fills or dark halftone shadows.",
     "3D黏土趣味风": "cute 3D clay stop-motion look, rounded toy proportions, soft studio light, coral orange, teal, yellow and cream palette.",
     "赛博霓虹漫画风": "deep indigo-black background with cyan and magenta neon rim light, bold black comic outlines, futuristic cyberpunk comic look.",
 }

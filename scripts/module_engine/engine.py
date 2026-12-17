@@ -204,9 +204,14 @@ def prep_asset(path, width, style):
     carr = np.asarray(crop).astype(np.float32)
     lum = 0.299 * carr[..., 0] + 0.587 * carr[..., 1] + 0.114 * carr[..., 2]
     if ink_mode == "light_on_dark":
-        line_bool = (lum > 140) & fg_s
+        marks = (lum > 140) & fg_s
     else:
-        line_bool = (lum < 110) & fg_s
+        marks = (lum < 110) & fg_s
+    # keep only outline-like marks: strip thick dark/bright interiors (solid fills, big shadows)
+    # so filled areas stay their original light colour instead of being inked solid black.
+    marks_u8 = marks.astype(np.uint8)
+    core = cv2.erode(marks_u8, np.ones((5, 5), np.uint8)) > 0
+    line_bool = marks & ~core
     skel = thin(line_bool)
     if skel.sum() < 50:
         skel = thin(dilate(line_bool, 1))
