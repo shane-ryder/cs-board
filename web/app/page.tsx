@@ -59,7 +59,34 @@ export default function Home(){
  const[historySearch,setHistorySearch]=useState("");const[historyPage,setHistoryPage]=useState(1);const[historyPages,setHistoryPages]=useState(1);const[historyTotal,setHistoryTotal]=useState(0);
  useEffect(()=>{let active=true;let reconnectTimer:ReturnType<typeof setInterval>|null=null;const reconnect=async()=>{try{const r=await fetch(`${API}/api/config`);if(!r.ok)throw new Error();const data=await r.json();if(active){setConfig(data);setMessage(current=>current==="后端尚未启动"?"":current);if(reconnectTimer){clearInterval(reconnectTimer);reconnectTimer=null}}}catch{if(active)setMessage("后端尚未启动")}};reconnect();reconnectTimer=setInterval(reconnect,3000);return()=>{active=false;if(reconnectTimer)clearInterval(reconnectTimer);if(timer.current)clearInterval(timer.current)}},[]);
  useEffect(()=>{if(window.location.hash==="#api-settings")setSettingsOpen(true)},[]);
- useEffect(()=>{try{const saved=localStorage.getItem(LOCAL_PREFERENCES_KEY);if(saved){const data=JSON.parse(saved);setPenText(String(data.pen_text||""));setStrokeDetail(["light","standard","detailed","full"].includes(data.stroke_detail)?data.stroke_detail:"light");setScenesPerImage(Math.max(1,Math.min(4,Number(data.scenes_per_image)||1)));setRenderMode(["elements","boards"].includes(data.render_mode)?data.render_mode:"elements");setColorMode(["element","scene"].includes(data.color_mode)?data.color_mode:"element");setIncludeKeyText(data.include_key_text!==false);setIncludeSubtitles(data.include_subtitles!==false);if(aspectRatioOptions.some(item=>item.value===data.aspect_ratio))setAspectRatio(data.aspect_ratio);if(styleOptions.some(item=>item.name===data.style))setStyle(data.style);if(["custom","standard","infographic"].includes(data.page_mode))setPageMode(data.page_mode)}}catch{}finally{setPreferencesLoaded(true)}},[]);
+ useEffect(()=>{
+  try{
+   let saved=localStorage.getItem(LOCAL_PREFERENCES_KEY);
+   if(!saved){
+    const oldSaved=localStorage.getItem("whiteboard-maker:local-preferences:v1");
+    if(oldSaved){
+     const oldData=JSON.parse(oldSaved);
+     if(oldData.style==="极简粗线简笔白板风"||!oldData.style)oldData.style="极简细线平涂";
+     if(oldData.stroke_detail==="detailed"||!oldData.stroke_detail)oldData.stroke_detail="light";
+     saved=JSON.stringify(oldData);localStorage.setItem(LOCAL_PREFERENCES_KEY,saved);
+    }
+   }
+   if(saved){
+    const data=JSON.parse(saved);
+    setPenText(String(data.pen_text||""));
+    setStrokeDetail(["light","standard","detailed","full"].includes(data.stroke_detail)?data.stroke_detail:"light");
+    setScenesPerImage(Math.max(1,Math.min(4,Number(data.scenes_per_image)||1)));
+    setRenderMode(["elements","boards"].includes(data.render_mode)?data.render_mode:"elements");
+    setColorMode(["element","scene"].includes(data.color_mode)?data.color_mode:"element");
+    setIncludeKeyText(data.include_key_text!==false);
+    setIncludeSubtitles(data.include_subtitles!==false);
+    if(aspectRatioOptions.some(item=>item.value===data.aspect_ratio))setAspectRatio(data.aspect_ratio);
+    if(styleOptions.some(item=>item.name===data.style))setStyle(data.style);
+    if(["custom","standard","infographic"].includes(data.page_mode))setPageMode(data.page_mode);
+   }
+  }catch{}
+  finally{setPreferencesLoaded(true)}
+ },[]);
  useEffect(()=>{if(!preferencesLoaded)return;const timeout=setTimeout(()=>{localStorage.setItem(LOCAL_PREFERENCES_KEY,JSON.stringify({pen_text:penText,stroke_detail:strokeDetail,scenes_per_image:scenesPerImage,render_mode:renderMode,color_mode:colorMode,include_key_text:includeKeyText,include_subtitles:includeSubtitles,style,aspect_ratio:aspectRatio,page_mode:pageMode}))},300);return()=>clearTimeout(timeout)},[penText,strokeDetail,scenesPerImage,renderMode,colorMode,includeKeyText,includeSubtitles,style,aspectRatio,pageMode,preferencesLoaded]);
  const loadHistory=async()=>{try{const params=new URLSearchParams({search:historySearch,page:String(historyPage),page_size:"8"});const[jobsResponse,healthResponse]=await Promise.all([fetch(`${API}/api/jobs?${params}`),fetch(`${API}/api/health`)]);if(jobsResponse.ok){const data=await jobsResponse.json();const items:Job[]=data.items||[];setHistory(items);setHistoryPages(data.pages||1);setHistoryTotal(data.total||0);if(data.page&&data.page!==historyPage)setHistoryPage(data.page);setSharedJob(items.find(item=>item.status==="running")||items.find(item=>item.status==="queued")||null)}if(healthResponse.ok)setHealth(await healthResponse.json())}catch{}};
  const loadVoices=async()=>{try{const response=await fetch(`${API}/api/voices?page_size=100`);if(!response.ok)return;const data=await response.json();const items:Voice[]=data.items||[];setVoices(items)}catch{}};

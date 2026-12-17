@@ -3064,22 +3064,26 @@ def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str
     subject = str(element).strip()
     if copy_language(str(scene.get("text", ""))) == "en":
         brief = STYLE_BRIEF_EN.get(style) or "clean hand-drawn explainer illustration with restrained flat colour."
+        simple_clause = ("Keep the drawing clean and simple: basic facial features (eyes, nose, simple mouth; glasses if the subject wears them) "
+                         "and simply outlined windows/doors on buildings are good, but omit clothing folds, hatching, texture, tiny decorations and ornate detail. "
+                         ) if style == "极简细线平涂" else ""
         return (
             f"Draw an isolated illustration of: {subject}. "
             f"Show only this subject (or tightly related objects that belong to it), centered with wide empty margins on a flat uniform plain light background; "
             f"no scenery, no ground line, no shadow, no frame. Art style: {brief} "
             "Do not add any presenter, bystander, pet, flag or extra object that is not mentioned in the subject above. "
-            "Keep the drawing clean and simple: basic facial features (eyes, nose, simple mouth; glasses if the subject wears them) "
-            "and simply outlined windows/doors on buildings are good, but omit clothing folds, hatching, texture, tiny decorations and ornate detail. "
+            + simple_clause +
             "Draw NO text, letters, digits, numbers, labels, signs, logos, watermarks, stamps or Chinese characters anywhere. "
             "Leave the top 14 percent of the canvas empty. This is a frame for an English-language explainer video."
         )
     char_rule = ("只有描述里明确提到人物或角色（如讲解者、分析师、工人、顾客）时才画人，没提到就不画人、不画狗或额外角色；"
                  "明确要求讲解者时使用与前文一致的固定主角形象。")
     brief = element_style_recipe(style)
+    simple_cn = ("画面保持简洁：保留基本五官（眼睛、鼻子、简单的嘴；戴眼镜才画眼镜）和建筑物的简化窗/门，但省略衣服褶皱、排线、纹理、微小装饰和繁复细节。"
+                 ) if style == "极简细线平涂" else ""
     return (f"画一张孤立元素的插画：{subject}。只画这一个主体（或与它紧密相关的小组合），居中、四周留出大片空白，纯色平整浅色背景；"
             f"无场景、无地面、无投影、无边框。画风：{brief} {char_rule}"
-            "画面保持简洁：保留基本五官（眼睛、鼻子、简单的嘴；戴眼镜才画眼镜）和建筑物的简化窗/门，但省略衣服褶皱、排线、纹理、微小装饰和繁复细节。"
+            + simple_cn +
             "画面中不要出现任何文字、字母、数字、标签、招牌、水印、印章或中文；画布顶部约 14% 留空。")
 
 def _element_bbox_aspect(path: Path) -> float:
@@ -3289,7 +3293,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     plan = {
         "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
         "color_mode": color_mode, "line_detail": (line_detail if line_detail in {"light", "standard", "detailed", "full"} else "detailed"),
-        "ink_preview": "basic",
+        "ink_preview": "basic" if style == "极简细线平涂" else "skeleton",
         "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1400.0, "scenes": out_scenes,
         "transitions": transitions,
     }
@@ -4953,7 +4957,7 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
         src_style = str(source.get("style") or "")
         if src_style:
             mp["style_override"] = module_style_override(src_style)
-        mp["ink_preview"] = "basic"
+        mp["ink_preview"] = "basic" if src_style == "极简细线平涂" else "skeleton"
         for sc in mp.get("scenes") or []:
             if isinstance(sc, dict):
                 sc.setdefault("canvas_w", mp.get("width", 1440))
