@@ -141,6 +141,47 @@ def trace_trails(skel):
     return segs
 
 
+def _group_trails_by_object(trails, fg_mask, tw, th):
+    """Cluster strokes by object (connected foreground blobs) and draw one cluster fully
+    top-to-bottom before the next; clusters ordered top-to-bottom, ties left-to-right."""
+    if not trails:
+        return trails
+    try:
+        fg = fg_mask.astype(np.uint8)
+        k = 3 if min(tw, th) >= 160 else 2
+        dil = cv2.dilate(fg, np.ones((k, k), np.uint8))
+        n, lab = cv2.connectedComponents(dil)
+        if n <= 1:
+            return sorted(trails, key=lambda t: (float(t["p"][:, 0].min()), float(t["p"][:, 1].min())))
+        hh, ww = lab.shape[:2]
+        groups: dict[int, list] = {}
+        for tr in trails:
+            p = tr["p"]
+            step = max(1, len(p) // 9)
+            votes: dict[int, int] = {}
+            for q in p[::step]:
+                yy = min(max(int(round(float(q[0]))), 0), hh - 1)
+                xx = min(max(int(round(float(q[1]))), 0), ww - 1)
+                cid = int(lab[yy, xx])
+                if cid > 0:
+                    votes[cid] = votes.get(cid, 0) + 1
+            cid = max(votes, key=votes.get) if votes else 0
+            groups.setdefault(cid, []).append(tr)
+        comps = []
+        for cid, ts in groups.items():
+            ys = np.concatenate([t["p"][:, 0] for t in ts])
+            xs = np.concatenate([t["p"][:, 1] for t in ts])
+            comps.append((float(ys.min()), float(xs.min()), cid, ts))
+        row_h = max(8.0, th * 0.18)
+        comps.sort(key=lambda c: (int(c[0] / row_h), c[1], c[0]))
+        ordered = []
+        for _, _, _, ts in comps:
+            ordered.extend(sorted(ts, key=lambda t: (float(t["p"][:, 0].min()), float(t["p"][:, 1].min()))))
+        return ordered
+    except Exception:
+        return trails
+
+
 # ---------------------------------------------------------------- asset prep
 _PROC = {}
 
@@ -229,6 +270,8 @@ def prep_asset(path, width, style, detail="detailed", line_weight=1):
     limit = LINE_LIMITS.get(detail)
     if limit is not None and len(trails) > limit:
         trails = sorted(trails, key=lambda t: -t["len"])[:limit]
+    # cluster-by-cluster (top-to-bottom) so one object is drawn before the next
+    trails = _group_trails_by_object(trails, fg_s, tw, th)
     total_len = sum(s["len"] for s in trails)
     bold = dilate(line_bool, bold_dilate) & fg_s
     ink = tuple(style["palette"]["ink"])
