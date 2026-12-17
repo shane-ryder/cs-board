@@ -171,15 +171,21 @@ def _foreground_mask(a):
     return fg
 
 
-def prep_asset(path, width, style):
+LINE_LIMITS = {"light": 24, "standard": 48, "detailed": 96, "full": None}
+
+
+def prep_asset(path, width, style, detail="detailed"):
     """Load one illustration → cropped/scaled colour crop, bold ink mask, stroke trails, final colour frame.
 
     Renders as a transparent-like module: only foreground pixels (fg mask) are composited,
     so element images generated on their own plain background leave no rectangle on the page.
+    `detail` = light/standard/detailed/full limits how many of the longest skeleton trails are drawn
+    (fewer strokes = calmer, less dense pen movement).
     """
     ink_mode = str(style.get("ink_mode") or "dark_on_light")
     bold_dilate = int(style["line"].get("bold_dilate", 2))
-    key = (str(path), int(width), bold_dilate, tuple(style["palette"]["ink"]), ink_mode)
+    detail = detail if detail in LINE_LIMITS else "detailed"
+    key = (str(path), int(width), bold_dilate, tuple(style["palette"]["ink"]), ink_mode, detail)
     if key in _PROC:
         return _PROC[key]
     raw = Image.open(path)
@@ -218,6 +224,9 @@ def prep_asset(path, width, style):
     if skel.sum() < 50:
         skel = thin(dilate(line_bool, 1))
     trails = trace_trails(skel)
+    limit = LINE_LIMITS.get(detail)
+    if limit is not None and len(trails) > limit:
+        trails = sorted(trails, key=lambda t: -t["len"])[:limit]
     total_len = sum(s["len"] for s in trails)
     bold = dilate(line_bool, bold_dilate) & fg_s
     ink = tuple(style["palette"]["ink"])
@@ -231,7 +240,7 @@ def prep_asset(path, width, style):
 
 
 # ---------------------------------------------------------------- scene prep / timing
-def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, max_draw=6.0):
+def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, max_draw=6.0, detail="detailed"):
     """scenes: list of {dur, mods: [(path,cx,cy,w,start[,maxdraw])], ops: [...]} → adds `prepared`."""
     for sc in scenes:
         d = sc["dur"]
@@ -239,11 +248,11 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
         for tup in sc["mods"]:
             path, cx, cy, w, start = tup[:5]
             maxdraw = tup[5] if len(tup) > 5 else None
-            a = prep_asset(path, w, style)
+            a = prep_asset(path, w, style, detail)
             max_h, max_w = int(H * 0.86), int(W * 0.9)
             if a["h"] > max_h or a["w"] > max_w:
                 scale = min(max_h / a["h"], max_w / a["w"])
-                a = prep_asset(path, max(20, int(a["w"] * scale)), style)
+                a = prep_asset(path, max(20, int(a["w"] * scale)), style, detail)
             ox = int(round(cx - a["w"] / 2))
             oy = int(round(cy - a["h"] / 2))
             ox = max(0, min(W - a["w"], ox))

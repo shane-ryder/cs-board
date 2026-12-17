@@ -2725,7 +2725,7 @@ def _element_bbox_aspect(path: Path) -> float:
 def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, scenes: list[dict[str, Any]],
                           style: str, include_key_text: bool, aspect_ratio: str,
                           reference_images: list[Path] | None = None,
-                          color_mode: str = "element") -> dict[str, Any]:
+                          color_mode: str = "element", line_detail: str = "detailed") -> dict[str, Any]:
     """Element-by-element pipeline: one isolated image per element, free layout, per-element ink→bold→colour."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     mods_dir = job_dir / "mods"
@@ -2843,7 +2843,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
                            "color_group": color_mode == "scene"})
     plan = {
         "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
-        "color_mode": color_mode,
+        "color_mode": color_mode, "line_detail": (line_detail if line_detail in {"light", "standard", "detailed", "full"} else "detailed"),
         "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1400.0, "scenes": out_scenes,
     }
     atomic_write_json(job_dir / "modules-plan.json", plan)
@@ -2948,7 +2948,7 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
             atomic_write_json(plan_path, scenes)
         if not infographic and render_mode == "elements" and os.environ.get("CS_BOARD_MODULES", "1").strip() != "0":
             update_job(job_id, duration=duration, scenes=len(scenes), boards=len(scenes), checkpoint="plan_done")
-            generate_modules_plan(config, job_id, job_dir, scenes, style, include_key_text, aspect_ratio, reference_images, color_mode)
+            generate_modules_plan(config, job_id, job_dir, scenes, style, include_key_text, aspect_ratio, reference_images, color_mode, stroke_detail)
             queue_for_stage(job_id, "render", "准备本地渲染", 78)
             start_render_task(render_generated_job, job_id, scenes, [[s] for s in scenes], pen_text,
                               include_subtitles, stroke_detail, duration, False)
@@ -4478,6 +4478,7 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
             else:
                 sc["ops"] = []
         mp["color_mode"] = color_mode
+        mp["line_detail"] = detail
         atomic_write_json(target_dir / "modules-plan.json", mp)
     now = time.time()
     with LOCK:

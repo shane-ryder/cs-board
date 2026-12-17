@@ -101,7 +101,8 @@ def main() -> int:
     if not scenes:
         raise RuntimeError("modules plan contains no scenes")
 
-    engine.prepare_scenes(scenes, style, W=W, H=H, speed=float(plan.get("speed", 1400.0)))
+    line_detail = str(plan.get("line_detail") or "detailed")
+    engine.prepare_scenes(scenes, style, W=W, H=H, speed=float(plan.get("speed", 1400.0)), detail=line_detail)
     for o in engine.check_overlaps(scenes):
         print(f"OVERLAP scene={o['scene']} {o['i']}-{o['j']} x{o['ox']} y{o['oy']}", flush=True)
     engine.render_video(
