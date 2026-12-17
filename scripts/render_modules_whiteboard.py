@@ -69,6 +69,15 @@ def main() -> int:
     H = int(plan.get("height", 1080))
     FPS = int(args.fps or plan.get("fps", 24))
     style = load_style(str(plan.get("style", "fine_ink_flat")))
+    override = plan.get("style_override") or {}
+    if isinstance(override, dict) and override:
+        style = dict(style)
+        for k in ("palette", "line", "pen"):
+            if isinstance(override.get(k), dict):
+                style[k] = {**style.get(k, {}), **override[k]}
+        for k in ("ink_mode", "recipe"):
+            if k in override:
+                style[k] = override[k]
     scenes = []
     for i, sc in enumerate(plan.get("scenes") or []):
         mods = []

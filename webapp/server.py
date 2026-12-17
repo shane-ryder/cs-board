@@ -2570,6 +2570,186 @@ def voice_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
         fail_job(job_id, "语音克隆失败", exc)
 
 
+MODULE_STYLE_OVERRIDES: dict[str, dict[str, Any]] = {
+    "极简细线平涂": {"palette": {"bg": [251, 248, 242], "ink": [30, 41, 55], "accent": [226, 110, 30]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "极简粗线简笔白板风": {"palette": {"bg": [252, 251, 247], "ink": [28, 32, 38], "accent": [240, 122, 32]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 2, "bold_dilate": 3}},
+    "极简商务涂鸦风": {"palette": {"bg": [248, 250, 252], "ink": [24, 40, 72], "accent": [32, 130, 170]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "暖米黄素描白板风": {"palette": {"bg": [245, 235, 216], "ink": [58, 48, 38], "accent": [180, 110, 50]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "粗线扁平国风卡通": {"palette": {"bg": [251, 243, 227], "ink": [64, 30, 24], "accent": [200, 60, 40]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 2, "bold_dilate": 3}},
+    "爆款高热吸睛风": {"palette": {"bg": [255, 248, 236], "ink": [26, 24, 22], "accent": [235, 72, 40]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 2, "bold_dilate": 3}},
+    "黑金科技发布会风": {"palette": {"bg": [14, 16, 22], "ink": [238, 210, 150], "accent": [226, 176, 96]}, "ink_mode": "light_on_dark", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "清新治愈手账风": {"palette": {"bg": [250, 246, 238], "ink": [84, 72, 60], "accent": [120, 160, 120]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 1}},
+    "复古报纸拼贴风": {"palette": {"bg": [232, 222, 200], "ink": [44, 36, 28], "accent": [170, 80, 50]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "纸感隐喻拼贴风": {"palette": {"bg": [238, 229, 211], "ink": [56, 46, 36], "accent": [180, 90, 60]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "漫画墨线解释风": {"palette": {"bg": [248, 247, 242], "ink": [18, 20, 26], "accent": [40, 130, 170]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "3D黏土趣味风": {"palette": {"bg": [248, 242, 232], "ink": [42, 52, 70], "accent": [226, 110, 30]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "赛博霓虹漫画风": {"palette": {"bg": [12, 14, 32], "ink": [120, 235, 255], "accent": [255, 90, 180]}, "ink_mode": "light_on_dark", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+}
+
+MODULE_SLOTS: dict[int, list[tuple[float, float]]] = {
+    1: [(0.50, 0.50)],
+    2: [(0.30, 0.54), (0.70, 0.47)],
+    3: [(0.19, 0.56), (0.50, 0.45), (0.81, 0.56)],
+    4: [(0.16, 0.52), (0.38, 0.58), (0.62, 0.46), (0.84, 0.54)],
+}
+
+
+def module_style_override(style: str) -> dict[str, Any]:
+    return dict(MODULE_STYLE_OVERRIDES.get(style) or MODULE_STYLE_OVERRIDES["极简细线平涂"])
+
+
+def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str:
+    """Prompt for one isolated element image (transparent-keyed module, no text, flat background)."""
+    subject = str(element).strip()
+    recipe = style_recipe(style)
+    if copy_language(str(scene.get("text", ""))) == "en":
+        char_rule = ("Characters come from the element description; if a generic presenter is needed, use the same consistent ordinary "
+                     "Western analyst/explainer (dark casual top, short brown hair) as in every other element.")
+        return (f"{recipe}\nScene element: {subject}. Draw ONLY this single isolated subject (or tightly related small group), centered on a flat, "
+                f"uniform, plain solid background with at least 12% empty margin; no scenery, no ground line, no horizon, no cast shadow, no glow, "
+                f"no frame, no texture, no border. {char_rule} No text, no letters, no numbers, no logos, no watermark, no title, no banner, "
+                f"no underline, no Chinese characters anywhere.")
+    char_rule = ("人物身份以该元素描述为准；需要通用讲解者时使用与前文主角一致的固定形象。")
+    return (f"{recipe}\n画面元素：{subject}。只画这一个孤立主体（或紧密相关的小组合），居中，四周留出至少 12% 空白；"
+            f"纯色平整单色背景，无场景、无地面、无地平线、无投影、无光晕、无边框、无底纹。{char_rule}"
+            "禁止任何文字、字母、数字、Logo、水印、标题、横幅、下划线或中文字符。")
+
+
+def _element_bbox_aspect(path: Path) -> float:
+    try:
+        import numpy as np
+        from PIL import Image
+        with Image.open(path) as im:
+            a = np.asarray(im.convert("RGB")).astype(np.float32)
+        h, w = a.shape[:2]
+        m = max(4, min(h, w) // 40)
+        bg = np.median(np.concatenate([a[:m, :m].reshape(-1, 3), a[:m, -m:].reshape(-1, 3),
+                                       a[-m:, :m].reshape(-1, 3), a[-m:, -m:].reshape(-1, 3)]), axis=0)
+        fg = np.sqrt(((a - bg) ** 2).sum(axis=2)) > 42
+        ys, xs = np.where(fg)
+        if len(xs) == 0:
+            return 1.0
+        return float((xs.max() - xs.min() + 1) / max(1, (ys.max() - ys.min() + 1)))
+    except Exception:
+        return 1.0
+
+
+def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, scenes: list[dict[str, Any]],
+                          style: str, include_key_text: bool, aspect_ratio: str,
+                          reference_images: list[Path] | None = None) -> dict[str, Any]:
+    """Element-by-element pipeline: one isolated image per element, free layout, per-element ink→bold→colour."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    mods_dir = job_dir / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    tasks: list[tuple[int, int, dict[str, Any], str, Path]] = []
+    for si, scene in enumerate(scenes, 1):
+        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:4]
+        if not labels:
+            labels = [str(scene.get("concept") or scene.get("title") or "main subject")]
+        for k, el in enumerate(labels, 1):
+            tasks.append((si, k, scene, el, mods_dir / f"s{si:02d}_e{k}.png"))
+    total = len(tasks)
+    begin_phase(job_id, "images", "元素插画", f"正在生成 {total} 个独立元素插画", 36)
+    refs = list(reference_images or [])
+
+    def _gen_one(item: tuple[int, int, dict[str, Any], str, Path]) -> Path:
+        si, k, scene, el, path = item
+        if valid_image_file(path):
+            return path
+        prompt = build_element_prompt(scene, el, style)
+        partial = path.with_suffix(".partial.png")
+        last: Exception | None = None
+        for attempt in range(3):
+            partial.unlink(missing_ok=True)
+            try:
+                generate_image(config, prompt, partial, refs or None, job_id, "1:1")
+                if valid_image_file(partial):
+                    partial.replace(path)
+                    return path
+                raise RuntimeError("模型返回的图片文件无效")
+            except JobCancelled:
+                raise
+            except ProviderHTTPError:
+                raise
+            except Exception as exc:
+                last = exc
+                if attempt == 2:
+                    break
+                time.sleep(provider_retry_delay(attempt))
+        raise RuntimeError(f"元素插画生成失败（{path.name}）：{last}")
+
+    workers = max(1, min(4, int(os.environ.get("CS_BOARD_MODULE_WORKERS", "3"))))
+    done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_gen_one, t): t for t in tasks}
+        for fut in as_completed(futures):
+            fut.result()
+            done += 1
+            ensure_job_active(job_id)
+            update_job(job_id, progress=36 + int(done / max(1, total) * 42),
+                       stage=f"正在生成独立元素插画（{done}/{total}）")
+    aw = int(ASPECT_RATIO_SPECS[aspect_ratio]["width"])
+    ah = int(ASPECT_RATIO_SPECS[aspect_ratio]["height"])
+    W, H = (1440, int(round(1440 * ah / aw))) if aw >= ah else (int(round(1440 * aw / ah)), 1440)
+    override = module_style_override(style)
+    ink = list(override["palette"]["ink"])
+    ux0, ux1 = int(W * 0.035), int(W * 0.965)
+    uy0, uy1 = int(H * 0.145), int(H * 0.835)
+    uw, uh = ux1 - ux0, uy1 - uy0
+    out_scenes: list[dict[str, Any]] = []
+    for si, scene in enumerate(scenes, 1):
+        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:4]
+        if not labels:
+            labels = [str(scene.get("concept") or scene.get("title") or "main subject")]
+        n = len(labels)
+        dur = int(scene["duration_ms"]) / 1000.0
+        slots = MODULE_SLOTS.get(n) or [( (i + 0.5) / n, 0.52) for i in range(n)]
+        usable_dur = max(0.5, dur - 0.25)
+        slice_s = usable_dur / n
+        mods: list[dict[str, Any]] = []
+        for k, el in enumerate(labels):
+            img = mods_dir / f"s{si:02d}_e{k + 1}.png"
+            aspect = _element_bbox_aspect(img)
+            fx, fy = slots[k]
+            factor = [1.0, 0.94, 1.03, 0.97][k % 4]
+            sw = uw / max(1, n) * 1.18 * factor
+            sh = uh * 0.94
+            if aspect >= sw / sh:
+                w = sw
+                h = sw / aspect
+            else:
+                h = sh
+                w = sh * aspect
+            w = max(120, int(round(w)))
+            h = max(90, int(round(h)))
+            jx = ((si * 37 + k * 91) % 17 - 8) * 0.004 * W
+            jy = ((si * 13 + k * 29) % 11 - 5) * 0.005 * H
+            cx = ux0 + fx * uw + jx
+            cy = uy0 + fy * uh + jy
+            cx = min(max(cx, ux0 + w / 2), ux1 - w / 2)
+            cy = min(max(cy, uy0 + h / 2), uy1 - h / 2)
+            mods.append({
+                "image": f"mods/{img.name}", "cx": int(round(cx)), "cy": int(round(cy)),
+                "w": w, "start": round(k * slice_s, 3),
+                "maxdraw": round(max(0.4, slice_s - 0.34), 3),
+            })
+        ops: list[dict[str, Any]] = []
+        if include_key_text:
+            kt = str(scene.get("key_text") or scene.get("title") or "").strip()
+            if kt:
+                ops.append({"kind": "text", "s": kt, "x": int(round(W / 2)), "y": int(round(H * 0.072)),
+                            "size": max(30, int(round(H * 0.055))), "color": ink, "bold": True,
+                            "anchor": "mm", "t0": 0.0, "t1": round(dur, 3), "instant": True})
+        out_scenes.append({"sid": f"S{si}", "dur": dur, "mods": mods, "ops": ops})
+    plan = {
+        "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
+        "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1400.0, "scenes": out_scenes,
+    }
+    atomic_write_json(job_dir / "modules-plan.json", plan)
+    update_job(job_id, checkpoint="modules_plan", progress=78)
+    return plan
+
+
 def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_image: int, pen_text: str, include_key_text: bool, include_subtitles: bool, stroke_detail: str) -> None:
     job_dir = JOBS_DIR / job_id
     try:
@@ -2663,6 +2843,13 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
             scenes_per_image = 1
         elif fit_scene_durations(scenes, duration):
             atomic_write_json(plan_path, scenes)
+        if not infographic and os.environ.get("CS_BOARD_MODULES", "1").strip() != "0":
+            update_job(job_id, duration=duration, scenes=len(scenes), boards=len(scenes), checkpoint="plan_done")
+            generate_modules_plan(config, job_id, job_dir, scenes, style, include_key_text, aspect_ratio, reference_images)
+            queue_for_stage(job_id, "render", "准备本地渲染", 78)
+            start_render_task(render_generated_job, job_id, scenes, [[s] for s in scenes], pen_text,
+                              include_subtitles, stroke_detail, duration, False)
+            return
         boards = [scenes[i:i + scenes_per_image] for i in range(0, len(scenes), scenes_per_image)]
         board_specs: list[tuple[list[Path], str, str]] = []
         for board in boards:

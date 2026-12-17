@@ -9,6 +9,7 @@ import subprocess
 import time
 import wave
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -144,42 +145,80 @@ def trace_trails(skel):
 _PROC = {}
 
 
+def _foreground_mask(a):
+    """Foreground mask: chroma-key from corners, keep enclosed interior, drop tiny specks."""
+    h, w = a.shape[:2]
+    m = max(4, min(h, w) // 40)
+    bg = np.median(np.concatenate([a[:m, :m].reshape(-1, 3), a[:m, -m:].reshape(-1, 3),
+                                   a[-m:, :m].reshape(-1, 3), a[-m:, -m:].reshape(-1, 3)]), axis=0)
+    fg = np.sqrt(((a - bg) ** 2).sum(axis=2)) > 42
+    # fill enclosed background-colored holes (white shirt inside a black outline etc.)
+    inv = (~fg).astype(np.uint8)
+    ff = inv.copy()
+    mask = np.zeros((h + 2, w + 2), np.uint8)
+    seeds = [(x, 0) for x in range(w)] + [(x, h - 1) for x in range(w)] + [(0, y) for y in range(h)] + [(w - 1, y) for y in range(h)]
+    for pt in seeds:
+        if ff[pt[1], pt[0]] == 1:
+            cv2.floodFill(ff, mask, pt, 2)
+    fg = ff != 2
+    # drop tiny specks
+    nlab, labels, stats, _ = cv2.connectedComponentsWithStats(fg.astype(np.uint8), 8)
+    if nlab > 1:
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        keep = np.zeros(nlab, dtype=bool)
+        keep[1:] = areas >= max(16, areas.max() * 0.015)
+        fg = keep[labels]
+    return fg
+
+
 def prep_asset(path, width, style):
-    """Load one illustration → cropped/scaled colour crop, bold ink mask, stroke trails, final colour frame."""
-    key = (str(path), int(width), int(style["line"].get("bold_dilate", 2)),
-           tuple(style["palette"]["ink"]))
+    """Load one illustration → cropped/scaled colour crop, bold ink mask, stroke trails, final colour frame.
+
+    Renders as a transparent-like module: only foreground pixels (fg mask) are composited,
+    so element images generated on their own plain background leave no rectangle on the page.
+    """
+    ink_mode = str(style.get("ink_mode") or "dark_on_light")
+    bold_dilate = int(style["line"].get("bold_dilate", 2))
+    key = (str(path), int(width), bold_dilate, tuple(style["palette"]["ink"]), ink_mode)
     if key in _PROC:
         return _PROC[key]
-    im = Image.open(path).convert("RGB")
+    raw = Image.open(path)
+    has_alpha = raw.mode in ("RGBA", "LA")
+    im = raw.convert("RGB")
     a = np.asarray(im).astype(np.float32)
-    bg = np.median(np.concatenate([a[:30, :30].reshape(-1, 3), a[:30, -30:].reshape(-1, 3),
-                                   a[-30:, :30].reshape(-1, 3), a[-30:, -30:].reshape(-1, 3)]), axis=0)
-    fg = np.sqrt(((a - bg) ** 2).sum(axis=2)) > 40
+    if has_alpha:
+        alpha = np.asarray(raw.convert("RGBA"))[..., 3]
+        fg = alpha > 96 if alpha.min() < 240 else _foreground_mask(a)
+    else:
+        fg = _foreground_mask(a)
     ys, xs = np.where(fg)
+    if len(xs) == 0:
+        raise RuntimeError(f"module image has no foreground: {path}")
     x0, x1 = max(0, xs.min() - 4), min(im.width - 1, xs.max() + 4)
     y0, y1 = max(0, ys.min() - 4), min(im.height - 1, ys.max() + 4)
-    crop = im.crop((x0, y0, x1 + 1, y1 + 1))
-    cw, ch = crop.size
-    tw = int(width)
-    th = int(round(tw * ch / cw))
-    crop = crop.resize((tw, th), Image.LANCZOS)
+    tw = max(8, int(width))
+    th = max(8, int(round(tw * (y1 - y0 + 1) / max(1, (x1 - x0 + 1)))))
+    crop = im.crop((x0, y0, x1 + 1, y1 + 1)).resize((tw, th), Image.LANCZOS)
+    mask_im = Image.fromarray((fg[y0:y1 + 1, x0:x1 + 1] * 255).astype(np.uint8)).resize((tw, th), Image.BILINEAR)
+    fg_s = np.asarray(mask_im) > 100
     carr = np.asarray(crop).astype(np.float32)
     lum = 0.299 * carr[..., 0] + 0.587 * carr[..., 1] + 0.114 * carr[..., 2]
-    cbg = np.median(np.concatenate([carr[:6, :6].reshape(-1, 3), carr[-6:, -6:].reshape(-1, 3)]), axis=0)
-    cmask = np.sqrt(((carr - cbg) ** 2).sum(axis=2)) > 40
-    line_bool = (lum < 110) & cmask
+    if ink_mode == "light_on_dark":
+        line_bool = (lum > 140) & fg_s
+    else:
+        line_bool = (lum < 110) & fg_s
     skel = thin(line_bool)
     if skel.sum() < 50:
         skel = thin(dilate(line_bool, 1))
     trails = trace_trails(skel)
     total_len = sum(s["len"] for s in trails)
-    bold = dilate(line_bool, int(style["line"].get("bold_dilate", 2)))
+    bold = dilate(line_bool, bold_dilate) & fg_s
     ink = tuple(style["palette"]["ink"])
     color = np.clip(carr, 0, 255).astype(np.uint8)
     final = color.copy()
     final[bold] = np.array(ink, dtype=np.uint8)
     d = {"key": str(path), "w": tw, "h": th, "trails": trails, "total_len": total_len,
-         "bold": bold, "final": final}
+         "bold": bold, "final": final, "fg": fg_s}
     _PROC[key] = d
     return d
 
@@ -194,6 +233,10 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
             path, cx, cy, w, start = tup[:5]
             maxdraw = tup[5] if len(tup) > 5 else None
             a = prep_asset(path, w, style)
+            max_h, max_w = int(H * 0.86), int(W * 0.9)
+            if a["h"] > max_h or a["w"] > max_w:
+                scale = min(max_h / a["h"], max_w / a["w"])
+                a = prep_asset(path, max(20, int(a["w"] * scale)), style)
             ox = int(round(cx - a["w"] / 2))
             oy = int(round(cy - a["h"] / 2))
             ox = max(0, min(W - a["w"], ox))
@@ -325,23 +368,19 @@ def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
         a = m["a"]
         ox, oy = m["ox"], m["oy"]
         h, w = a["h"], a["w"]
+        fg = a["fg"]
+        sub = out[oy:oy + h, ox:ox + w]
         if lt < m["t_bold"]:
             p = (lt - m["t0"]) / m["draw"]
             ll, tip = partial_line_layer(a, a["total_len"] * min(1.0, max(0.0, p)))
-            vis = dilate(ll, int(line.get("draw_dilate", 1)))
-            reg = np.empty((h, w, 3), dtype=np.uint8)
-            reg[:] = bg
-            reg[vis] = ink_np
-            out[oy:oy + h, ox:ox + w] = reg
+            vis = dilate(ll, int(line.get("draw_dilate", 1))) & fg
+            sub[vis] = ink_np
             if tip is not None and p < 1.0:
                 pen = (ox + tip[0], oy + tip[1])
         elif lt < m["t_col"]:
-            reg = np.empty((h, w, 3), dtype=np.uint8)
-            reg[:] = bg
-            reg[a["bold"]] = ink_np
-            out[oy:oy + h, ox:ox + w] = reg
+            sub[a["bold"]] = ink_np
         else:
-            out[oy:oy + h, ox:ox + w] = a["final"]
+            sub[fg] = a["final"][fg]
     img = Image.fromarray(out)
     d = ImageDraw.Draw(img)
     for op in sc.get("ops", []):
