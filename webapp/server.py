@@ -758,6 +758,19 @@ def _time_at_char(pairs: list[tuple[int, float]], raw_pos: int, default: float) 
     return default
 
 
+def _line_weight_value(value: Any, default: int = 1) -> int:
+    if isinstance(value, (int, float)):
+        return max(0, min(2, int(round(value))))
+    v = str(value or "").strip().lower()
+    if v in {"fine", "thin", "light", "slim", "0"}:
+        return 0
+    if v in {"bold", "strong", "heavy", "thick", "2"}:
+        return 2
+    if v in {"normal", "regular", "medium", "standard", "1"}:
+        return 1
+    return default
+
+
 def build_narrative_context_plan(config: dict[str, Any], copy: str, duration: float, style: str,
                                  character_context: str, job_id: str | None, job_dir: Path) -> list[dict[str, Any]] | None:
     """Narrative-driven modules plan (replaces fixed 'every sentence = 3 elements' splitting).
@@ -803,8 +816,10 @@ Break the narration into visual CONTEXT segments:
 - {people_rule}
 - key_text: short English on-screen keyword phrase (2-5 words, <=26 characters, no punctuation) summarizing the context.
 - context: one English sentence describing the whole visual context.
+- line_weight: "fine" | "normal" | "bold" chosen from the CONTEXT's tone/importance: quiet background or supporting detail = fine; ordinary explanation/data = normal; the core statement, turning point, contrast, warning or urgency = bold. Vary it across contexts — do not make every context normal or bold; bold is for emphasis, fine for calmer passages.
+- Each element may also add "weight": "fine" | "normal" | "bold" to override the context weight (main emphasized subject may be bold, supporting objects fine/normal); if omitted it follows the context line_weight. Keep people's faces readable even when bold.
 
-Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_text": "...", "elements": [{{"prompt": "...", "trigger_quote": "..."}}]}}]}}"""
+Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_text": "...", "line_weight": "normal", "elements": [{{"prompt": "...", "trigger_quote": "...", "weight": "normal"}}]}}]}}"""
     else:
         prompt = f"""你是中文白板解说动画的分镜导演。请根据旁白自身的叙事语境来设计画面，不要按“每句固定 3 个元素”来切。
 
@@ -821,8 +836,10 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
 - {people_rule}
 - key_text：4～10 个汉字的关键词，无标点，准确概括本语境。
 - context：一句中文说明整幅画面的意思。
+- line_weight："fine" | "normal" | "bold" 根据语境语气与重要度选择：安静的背景/补充说明用 fine；一般解释与数据用 normal；核心观点、转折、对比、警示或强调处用 bold。不同语境之间要有变化，不要全部 normal 或全部 bold；bold 是强调，fine 是平静段。
+- 每个元素还可以带 "weight": "fine" | "normal" | "bold" 覆盖本语境线宽（被强调的主体可以 bold，陪衬物件 normal/fine）；不写就跟随语境 line_weight。即使是 bold，人物五官也要保持可辨。
 
-只返回 JSON：{{"contexts": [{{"start_quote": "...", "context": "...", "key_text": "...", "elements": [{{"prompt": "...", "trigger_quote": "..."}}]}}]}}"""
+只返回 JSON：{{"contexts": [{{"start_quote": "...", "context": "...", "key_text": "...", "line_weight": "normal", "elements": [{{"prompt": "...", "trigger_quote": "...", "weight": "normal"}}]}}]}}"""
     raw: dict[str, Any] | None = None
     for attempt in range(3):
         payload = provider_post(config, "responses", {"model": config["text_model"], "input": prompt}, job_id=job_id)
@@ -855,18 +872,20 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
         else:
             continue
         els_raw = ctx.get("elements") or []
-        els: list[dict[str, str]] = []
+        els: list[dict[str, Any]] = []
+        ctx_w = _line_weight_value(ctx.get("line_weight"), 1)
         for el in els_raw if isinstance(els_raw, list) else []:
             if isinstance(el, dict):
                 pr = str(el.get("prompt") or el.get("element") or "").strip()
                 tg = str(el.get("trigger_quote") or el.get("trigger") or "").strip()
+                ew = _line_weight_value(el.get("weight") if el.get("weight") is not None else el.get("line_weight"), ctx_w)
             else:
-                pr, tg = str(el).strip(), ""
+                pr, tg, ew = str(el).strip(), "", ctx_w
             if pr:
-                els.append({"prompt": pr, "trigger_quote": tg})
+                els.append({"prompt": pr, "trigger_quote": tg, "weight": ew})
         if not els:
             fallback = str(ctx.get("context") or ctx.get("key_text") or "main subject").strip()
-            els = [{"prompt": fallback, "trigger_quote": sq}]
+            els = [{"prompt": fallback, "trigger_quote": sq, "weight": ctx_w}]
         located.append({"start_pos": start_pos, "ctx": ctx, "elements": els})
         cursor = start_pos
     if not located:
@@ -905,11 +924,14 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
         n = len(els)
         prompts: list[str] = []
         step_quotes: list[str] = []
+        weights: list[int] = []
         trigger_rel: list[float | None] = []
+        ctx_weight = _line_weight_value(ctx.get("line_weight"), 1)
         for k, el in enumerate(els):
             pr = el["prompt"]
             tg = el.get("trigger_quote") or ""
             prompts.append(pr)
+            weights.append(_line_weight_value(el.get("weight"), ctx_weight))
             matched = ""
             rel: float | None = None
             span = _find_quote_span(copy, tg, sp) if tg else None
@@ -942,6 +964,8 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
             "elements": prompts,
             "element_triggers": step_quotes,
             "element_starts": starts,
+            "line_weight": ctx_weight,
+            "element_line_weights": weights,
             "start_quote": str(ctx.get("start_quote") or ""),
             "duration_ms": ms_bounds[ci + 1] - ms_bounds[ci],
         }
@@ -3217,9 +3241,14 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
                 maxdraw_val = round(maxdraw, 3)
             else:
                 maxdraw_val = round(max(0.4, slice_s - hold_s), 3)
+            lws = scene.get("element_line_weights")
+            if isinstance(lws, list) and k < len(lws):
+                el_w = _line_weight_value(lws[k], _line_weight_value(scene.get("line_weight"), 1))
+            else:
+                el_w = _line_weight_value(scene.get("line_weight"), 1)
             mods.append({
                 "image": f"mods/s{si:02d}_e{k + 1}.png", "cx": int(round(cx_world)), "cy": int(round(cy)),
-                "w": w, "start": st, "maxdraw": maxdraw_val,
+                "w": w, "start": st, "maxdraw": maxdraw_val, "line_weight": el_w,
             })
         ops: list[dict[str, Any]] = []
         if include_key_text:

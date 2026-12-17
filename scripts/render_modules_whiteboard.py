@@ -86,8 +86,11 @@ def main() -> int:
             if not img.exists():
                 raise FileNotFoundError(f"module image not found: {m['image']}")
             tup = (str(img), float(m["cx"]), float(m["cy"]), int(m["w"]), float(m.get("start", 0.0)))
-            if m.get("maxdraw") is not None:
-                tup = (*tup, float(m["maxdraw"]))
+            lw = m.get("line_weight")
+            lw_i = int(lw) if isinstance(lw, (int, float)) or (isinstance(lw, str) and lw.strip().isdigit()) else 1
+            if m.get("maxdraw") is not None or lw_i != 1:
+                md = float(m["maxdraw"]) if m.get("maxdraw") is not None else 6.0
+                tup = (*tup, md, lw_i)
             mods.append(tup)
         ops = []
         for op in sc.get("ops") or []:

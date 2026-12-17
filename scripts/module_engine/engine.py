@@ -174,18 +174,20 @@ def _foreground_mask(a):
 LINE_LIMITS = {"light": 24, "standard": 48, "detailed": 96, "full": None}
 
 
-def prep_asset(path, width, style, detail="detailed"):
+def prep_asset(path, width, style, detail="detailed", line_weight=1):
     """Load one illustration → cropped/scaled colour crop, bold ink mask, stroke trails, final colour frame.
 
     Renders as a transparent-like module: only foreground pixels (fg mask) are composited,
     so element images generated on their own plain background leave no rectangle on the page.
     `detail` = light/standard/detailed/full limits how many of the longest skeleton trails are drawn
     (fewer strokes = calmer, less dense pen movement).
+    `line_weight`: 0 = fine (1px draw), 1 = normal (current), 2 = bold (thicker ink + slightly thicker final outlines).
     """
     ink_mode = str(style.get("ink_mode") or "dark_on_light")
     bold_dilate = int(style["line"].get("bold_dilate", 2))
     detail = detail if detail in LINE_LIMITS else "detailed"
-    key = (str(path), int(width), bold_dilate, tuple(style["palette"]["ink"]), ink_mode, detail)
+    lw = max(0, min(2, int(round(float(line_weight)))))
+    key = (str(path), int(width), bold_dilate, tuple(style["palette"]["ink"]), ink_mode, detail, lw)
     if key in _PROC:
         return _PROC[key]
     raw = Image.open(path)
@@ -236,8 +238,15 @@ def prep_asset(path, width, style, detail="detailed"):
         # only thicken the outline in the final colour frame when the style asks for a bold ink look;
         # fine-line styles keep the original thin anti-aliased line weight after colouring.
         final[bold] = np.array(ink, dtype=np.uint8)
+    elif lw >= 2:
+        # context-driven bold weight: thicken only outline strokes by ~1px, keep fills / skin / colours intact
+        stroke = (marks & ~core)
+        thick = dilate(stroke, 1) & fg_s
+        final[thick] = np.array(ink, dtype=np.uint8)
+    base_draw = int(style.get("line", {}).get("draw_dilate", 1))
+    draw_di = max(0, base_draw + (lw - 1))
     d = {"key": str(path), "w": tw, "h": th, "trails": trails, "total_len": total_len,
-         "bold": bold, "final": final, "fg": fg_s}
+         "bold": bold, "final": final, "fg": fg_s, "line_weight": lw, "draw_dilate": draw_di}
     _PROC[key] = d
     return d
 
@@ -252,11 +261,12 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
         for tup in sc["mods"]:
             path, cx, cy, w, start = tup[:5]
             maxdraw = tup[5] if len(tup) > 5 else None
-            a = prep_asset(path, w, style, detail)
+            lw = tup[6] if len(tup) > 6 else 1
+            a = prep_asset(path, w, style, detail, lw)
             max_h, max_w = int(H * 0.86), int(W * 0.9)
             if a["h"] > max_h or a["w"] > max_w:
                 scale = min(max_h / a["h"], max_w / a["w"])
-                a = prep_asset(path, max(20, int(a["w"] * scale)), style, detail)
+                a = prep_asset(path, max(20, int(a["w"] * scale)), style, detail, lw)
             ox = int(round(cx - a["w"] / 2))
             oy = int(round(cy - a["h"] / 2))
             ox = max(0, min(max(W, canvas_w) - a["w"], ox))
@@ -275,7 +285,8 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
                 t_bold = t0 + draw_dur
                 t_col = t_bold
             mods.append({"a": a, "ox": ox, "oy": oy, "t0": t0, "draw": draw_dur,
-                         "t_bold": t_bold, "t_col": t_col})
+                         "t_bold": t_bold, "t_col": t_col,
+                         "draw_dilate": a.get("draw_dilate", 1), "line_weight": a.get("line_weight", 1)})
         sc["prepared"] = mods
         if sc.get("color_group") and mods:
             sc["group_color_time"] = min(max(0.2, d - 0.04), max(m["t_bold"] for m in mods) + 0.32)
@@ -422,7 +433,8 @@ def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
         if lt < m["t_bold"]:
             p = (lt - m["t0"]) / m["draw"]
             ll, tip = partial_line_layer(a, a["total_len"] * min(1.0, max(0.0, p)))
-            vis = dilate(ll, int(line.get("draw_dilate", 1))) & fg
+            draw_di = int(m.get("draw_dilate", line.get("draw_dilate", 1)))
+            vis = dilate(ll, draw_di) & fg
             sub[vis] = ink_np
             if tip is not None and p < 1.0:
                 pen = (ox + tip[0], oy + tip[1])
