@@ -2794,7 +2794,11 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
         n = len(labels)
         dur = int(scene["duration_ms"]) / 1000.0
         slots = MODULE_SLOTS.get(n) or [( (i + 0.5) / n, 0.52) for i in range(n)]
-        usable_dur = max(0.5, dur - (0.55 if color_mode == "scene" else 0.25))
+        # breathing rhythm: brief lead-in, a pause after each coloured element, longer tail hold
+        lead_s = 0.18
+        tail_reserve = 0.65 if color_mode == "scene" else 0.30
+        hold_s = 0.45
+        usable_dur = max(0.5, dur - lead_s - tail_reserve)
         slice_s = usable_dur / n
         mods: list[dict[str, Any]] = []
         for k, el in enumerate(labels):
@@ -2830,8 +2834,8 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             cy = min(max(cy, uy0 + h / 2), uy1 - h / 2)
             mods.append({
                 "image": f"mods/{img.name}", "cx": int(round(cx)), "cy": int(round(cy)),
-                "w": w, "start": round(k * slice_s, 3),
-                "maxdraw": round(max(0.4, slice_s - 0.34), 3),
+                "w": w, "start": round(lead_s + k * slice_s, 3),
+                "maxdraw": round(max(0.4, slice_s - hold_s), 3),
             })
         ops: list[dict[str, Any]] = []
         if include_key_text:
