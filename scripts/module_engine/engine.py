@@ -266,12 +266,13 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
                 draw_dur = max(0.9, min(draw_dur, float(maxdraw)))
             t0 = float(start)
             t_bold = t0 + draw_dur
-            t_col = t_bold + 0.32
+            # no bold-ink hold: fine line drawing goes straight to the coloured frame
+            t_col = t_bold
             if t_col > d - 0.4:
-                avail = max(0.5, d - 0.4 - t0 - 0.32 - 0.25)
+                avail = max(0.5, d - 0.4 - t0 - 0.25)
                 draw_dur = max(0.5, min(draw_dur, avail))
                 t_bold = t0 + draw_dur
-                t_col = t_bold + 0.32
+                t_col = t_bold
             mods.append({"a": a, "ox": ox, "oy": oy, "t0": t0, "draw": draw_dur,
                          "t_bold": t_bold, "t_col": t_col})
         sc["prepared"] = mods
