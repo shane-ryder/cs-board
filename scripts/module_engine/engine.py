@@ -258,6 +258,7 @@ def _foreground_mask(a):
 
 
 LINE_LIMITS = {"light": 24, "standard": 48, "detailed": 96, "full": None}
+BASIC_LIMITS = {"light": 32, "standard": 60, "detailed": 110, "full": None}
 
 
 def prep_asset(path, width, style, detail="detailed", line_weight=1, ink_preview="skeleton"):
@@ -315,6 +316,10 @@ def prep_asset(path, width, style, detail="detailed", line_weight=1, ink_preview
     if str(ink_preview) == "silhouette":
         # drawing stage: minimal object silhouettes only; final colour frame stays detailed
         trails = _silhouette_trails(fg_s, tw, th)
+    elif str(ink_preview) == "basic":
+        # drawing stage: basic internal strokes (eyes/nose/windows) but capped per object;
+        # clothing folds etc. reduced by the element prompt; final colour frame stays original
+        trails = _group_trails_by_object(trails, fg_s, tw, th, BASIC_LIMITS.get(detail))
     else:
         # cluster-by-cluster: finish one object (per-object detail budget) before the next
         trails = _group_trails_by_object(trails, fg_s, tw, th, LINE_LIMITS.get(detail))

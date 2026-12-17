@@ -3069,6 +3069,8 @@ def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str
             f"Show only this subject (or tightly related objects that belong to it), centered with wide empty margins on a flat uniform plain light background; "
             f"no scenery, no ground line, no shadow, no frame. Art style: {brief} "
             "Do not add any presenter, bystander, pet, flag or extra object that is not mentioned in the subject above. "
+            "Keep the drawing clean and simple: basic facial features (eyes, nose, simple mouth; glasses if the subject wears them) "
+            "and simply outlined windows/doors on buildings are good, but omit clothing folds, hatching, texture, tiny decorations and ornate detail. "
             "Draw NO text, letters, digits, numbers, labels, signs, logos, watermarks, stamps or Chinese characters anywhere. "
             "Leave the top 14 percent of the canvas empty. This is a frame for an English-language explainer video."
         )
@@ -3077,6 +3079,7 @@ def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str
     brief = element_style_recipe(style)
     return (f"画一张孤立元素的插画：{subject}。只画这一个主体（或与它紧密相关的小组合），居中、四周留出大片空白，纯色平整浅色背景；"
             f"无场景、无地面、无投影、无边框。画风：{brief} {char_rule}"
+            "画面保持简洁：保留基本五官（眼睛、鼻子、简单的嘴；戴眼镜才画眼镜）和建筑物的简化窗/门，但省略衣服褶皱、排线、纹理、微小装饰和繁复细节。"
             "画面中不要出现任何文字、字母、数字、标签、招牌、水印、印章或中文；画布顶部约 14% 留空。")
 
 def _element_bbox_aspect(path: Path) -> float:
@@ -3286,7 +3289,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     plan = {
         "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
         "color_mode": color_mode, "line_detail": (line_detail if line_detail in {"light", "standard", "detailed", "full"} else "detailed"),
-        "ink_preview": "silhouette",
+        "ink_preview": "basic",
         "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1400.0, "scenes": out_scenes,
         "transitions": transitions,
     }
@@ -4950,7 +4953,7 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
         src_style = str(source.get("style") or "")
         if src_style:
             mp["style_override"] = module_style_override(src_style)
-        mp["ink_preview"] = "silhouette"
+        mp["ink_preview"] = "basic"
         for sc in mp.get("scenes") or []:
             if isinstance(sc, dict):
                 sc.setdefault("canvas_w", mp.get("width", 1440))
