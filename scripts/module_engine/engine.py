@@ -191,6 +191,42 @@ def _group_trails_by_object(trails, fg_mask, tw, th, per_cluster_limit=None):
         return trails
 
 
+def _silhouette_trails(fg_mask, tw, th):
+    """Minimal outline strokes for the DRAWING stage only: one simplified closed silhouette
+    polyline per foreground object, biggest first. The final colour frame is untouched."""
+    fg = (fg_mask.astype(np.uint8) * 255)
+    contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    segs = []
+    min_area = max(20.0, float(fg_mask.size) * 0.0025)
+    for c in contours:
+        if cv2.contourArea(c) < min_area:
+            continue
+        peri = cv2.arcLength(c, True)
+        if peri < 24:
+            continue
+        eps = max(0.8, min(3.0, peri * 0.006))
+        ap = cv2.approxPolyDP(c, eps, True).reshape(-1, 2).astype(np.float32)
+        if len(ap) < 3:
+            continue
+        # densify each edge to 1px steps so the reveal can draw continuous strokes (no dots)
+        dense = []
+        n_ap = len(ap)
+        for i in range(n_ap):
+            a = ap[i]
+            b = ap[(i + 1) % n_ap]
+            seg_n = max(1, int(round(float(np.linalg.norm(b - a)))))
+            for t in np.linspace(0.0, 1.0, seg_n, endpoint=False):
+                dense.append(a + (b - a) * float(t))
+        dense.append(ap[0])
+        ap_d = np.array(dense, dtype=np.float32)
+        p = np.stack([ap_d[:, 1], ap_d[:, 0]], axis=1)  # (y, x)
+        d = np.sqrt((np.diff(p, axis=0) ** 2).sum(axis=1))
+        cum = np.concatenate([[0.0], np.cumsum(d)])
+        segs.append({"p": p, "cum": cum, "len": float(cum[-1])})
+    segs.sort(key=lambda s: -s["len"])
+    return segs[:8]
+
+
 # ---------------------------------------------------------------- asset prep
 _PROC = {}
 
@@ -224,7 +260,7 @@ def _foreground_mask(a):
 LINE_LIMITS = {"light": 24, "standard": 48, "detailed": 96, "full": None}
 
 
-def prep_asset(path, width, style, detail="detailed", line_weight=1):
+def prep_asset(path, width, style, detail="detailed", line_weight=1, ink_preview="skeleton"):
     """Load one illustration → cropped/scaled colour crop, bold ink mask, stroke trails, final colour frame.
 
     Renders as a transparent-like module: only foreground pixels (fg mask) are composited,
@@ -237,7 +273,7 @@ def prep_asset(path, width, style, detail="detailed", line_weight=1):
     bold_dilate = int(style["line"].get("bold_dilate", 2))
     detail = detail if detail in LINE_LIMITS else "detailed"
     lw = max(0, min(2, int(round(float(line_weight)))))
-    key = (str(path), int(width), bold_dilate, tuple(style["palette"]["ink"]), ink_mode, detail, lw)
+    key = (str(path), int(width), bold_dilate, tuple(style["palette"]["ink"]), ink_mode, detail, lw, str(ink_preview))
     if key in _PROC:
         return _PROC[key]
     raw = Image.open(path)
@@ -276,8 +312,12 @@ def prep_asset(path, width, style, detail="detailed", line_weight=1):
     if skel.sum() < 50:
         skel = thin(dilate(line_bool, 1))
     trails = trace_trails(skel)
-    # cluster-by-cluster: finish one object (per-object detail budget) before the next
-    trails = _group_trails_by_object(trails, fg_s, tw, th, LINE_LIMITS.get(detail))
+    if str(ink_preview) == "silhouette":
+        # drawing stage: minimal object silhouettes only; final colour frame stays detailed
+        trails = _silhouette_trails(fg_s, tw, th)
+    else:
+        # cluster-by-cluster: finish one object (per-object detail budget) before the next
+        trails = _group_trails_by_object(trails, fg_s, tw, th, LINE_LIMITS.get(detail))
     total_len = sum(s["len"] for s in trails)
     bold = dilate(line_bool, bold_dilate) & fg_s
     ink = tuple(style["palette"]["ink"])
@@ -302,7 +342,7 @@ def prep_asset(path, width, style, detail="detailed", line_weight=1):
 
 
 # ---------------------------------------------------------------- scene prep / timing
-def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, max_draw=6.0, detail="detailed"):
+def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, max_draw=6.0, detail="detailed", ink_preview="skeleton"):
     """scenes: list of {dur, mods: [(path,cx,cy,w,start[,maxdraw])], ops: [...]} → adds `prepared`."""
     for sc in scenes:
         d = sc["dur"]
@@ -312,11 +352,11 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
             path, cx, cy, w, start = tup[:5]
             maxdraw = tup[5] if len(tup) > 5 else None
             lw = tup[6] if len(tup) > 6 else 1
-            a = prep_asset(path, w, style, detail, lw)
+            a = prep_asset(path, w, style, detail, lw, ink_preview)
             max_h, max_w = int(H * 0.86), int(W * 0.9)
             if a["h"] > max_h or a["w"] > max_w:
                 scale = min(max_h / a["h"], max_w / a["w"])
-                a = prep_asset(path, max(20, int(a["w"] * scale)), style, detail, lw)
+                a = prep_asset(path, max(20, int(a["w"] * scale)), style, detail, lw, ink_preview)
             ox = int(round(cx - a["w"] / 2))
             oy = int(round(cy - a["h"] / 2))
             ox = max(0, min(max(W, canvas_w) - a["w"], ox))

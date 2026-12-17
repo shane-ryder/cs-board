@@ -3286,6 +3286,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     plan = {
         "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
         "color_mode": color_mode, "line_detail": (line_detail if line_detail in {"light", "standard", "detailed", "full"} else "detailed"),
+        "ink_preview": "silhouette",
         "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1400.0, "scenes": out_scenes,
         "transitions": transitions,
     }
@@ -4949,6 +4950,7 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
         src_style = str(source.get("style") or "")
         if src_style:
             mp["style_override"] = module_style_override(src_style)
+        mp["ink_preview"] = "silhouette"
         for sc in mp.get("scenes") or []:
             if isinstance(sc, dict):
                 sc.setdefault("canvas_w", mp.get("width", 1440))
