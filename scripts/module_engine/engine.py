@@ -256,6 +256,8 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
             mods.append({"a": a, "ox": ox, "oy": oy, "t0": t0, "draw": draw_dur,
                          "t_bold": t_bold, "t_col": t_col})
         sc["prepared"] = mods
+        if sc.get("color_group") and mods:
+            sc["group_color_time"] = min(max(0.2, d - 0.04), max(m["t_bold"] for m in mods) + 0.32)
     return scenes
 
 
@@ -370,6 +372,7 @@ def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
         h, w = a["h"], a["w"]
         fg = a["fg"]
         sub = out[oy:oy + h, ox:ox + w]
+        col_t = sc.get("group_color_time") or m["t_col"]
         if lt < m["t_bold"]:
             p = (lt - m["t0"]) / m["draw"]
             ll, tip = partial_line_layer(a, a["total_len"] * min(1.0, max(0.0, p)))
@@ -377,7 +380,7 @@ def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
             sub[vis] = ink_np
             if tip is not None and p < 1.0:
                 pen = (ox + tip[0], oy + tip[1])
-        elif lt < m["t_col"]:
+        elif lt < col_t:
             sub[a["bold"]] = ink_np
         else:
             sub[fg] = a["final"][fg]

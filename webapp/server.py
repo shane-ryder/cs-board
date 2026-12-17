@@ -986,11 +986,19 @@ def job_snapshot(job_id: str) -> dict[str, Any]:
         result["task_name"] = normalized_task_name(source.get("task_name"), str(source.get("copy", "")), job_id)
         result["can_retry"] = source.get("status") == "error"
         result["can_cancel"] = source.get("status") in {"queued", "running"}
-        result["image_count"] = sum(
-            1
-            for path in (JOBS_DIR / job_id).glob("board-*.png")
-            if re.fullmatch(r"board-\d+\.png", path.name)
-        )
+        job_dir_snap = JOBS_DIR / job_id
+        snap_render_mode = inferred_render_mode(job_id, source)
+        if snap_render_mode == "elements":
+            result["image_count"] = sum(1 for path in (job_dir_snap / "mods").glob("s*_e*.png")
+                                        if re.fullmatch(r"s\d+_e\d+\.png", path.name))
+        else:
+            result["image_count"] = sum(
+                1
+                for path in job_dir_snap.glob("board-*.png")
+                if re.fullmatch(r"board-\d+\.png", path.name)
+            )
+        result["render_mode"] = snap_render_mode
+        result["color_mode"] = normalized_color_mode(source.get("color_mode"))
         if (
             source.get("status") == "done"
             and result["image_count"]
@@ -2564,7 +2572,11 @@ def voice_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
         duration = probe_duration(voice)
         update_job(job_id, duration=duration, checkpoint="voice_done")
         queue_for_stage(job_id, "model", "等待调用模型", 14)
-        MODEL_QUEUE.put((job_id, copy, style, reference, scenes_per_image, pen_text, include_key_text, include_subtitles, stroke_detail))
+        with LOCK:
+            modes = JOBS.get(job_id, {})
+            rmode = normalized_render_mode(modes.get("render_mode"))
+            cmode = normalized_color_mode(modes.get("color_mode"))
+        MODEL_QUEUE.put((job_id, copy, style, reference, scenes_per_image, pen_text, include_key_text, include_subtitles, stroke_detail, rmode, cmode))
         ensure_pipeline_workers()
     except Exception as exc:
         fail_job(job_id, "语音克隆失败", exc)
@@ -2592,6 +2604,26 @@ MODULE_SLOTS: dict[int, list[tuple[float, float]]] = {
     3: [(0.19, 0.56), (0.50, 0.45), (0.81, 0.56)],
     4: [(0.16, 0.52), (0.38, 0.58), (0.62, 0.46), (0.84, 0.54)],
 }
+
+
+def normalized_render_mode(value: Any) -> str:
+    v = str(value or "").strip().lower()
+    return v if v in {"elements", "boards"} else "elements"
+
+
+def normalized_color_mode(value: Any) -> str:
+    v = str(value or "").strip().lower()
+    return v if v in {"element", "scene"} else "element"
+
+
+def inferred_render_mode(job_id: str, source: dict[str, Any]) -> str:
+    stored = str(source.get("render_mode") or "").strip().lower()
+    if stored in {"elements", "boards"}:
+        return stored
+    job_dir = JOBS_DIR / job_id
+    if (job_dir / "modules-plan.json").exists() or (job_dir / "mods").is_dir():
+        return "elements"
+    return "boards"
 
 
 def module_style_override(style: str) -> dict[str, Any]:
@@ -2636,7 +2668,8 @@ def _element_bbox_aspect(path: Path) -> float:
 
 def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, scenes: list[dict[str, Any]],
                           style: str, include_key_text: bool, aspect_ratio: str,
-                          reference_images: list[Path] | None = None) -> dict[str, Any]:
+                          reference_images: list[Path] | None = None,
+                          color_mode: str = "element") -> dict[str, Any]:
     """Element-by-element pipeline: one isolated image per element, free layout, per-element ink→bold→colour."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     mods_dir = job_dir / "mods"
@@ -2704,7 +2737,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
         n = len(labels)
         dur = int(scene["duration_ms"]) / 1000.0
         slots = MODULE_SLOTS.get(n) or [( (i + 0.5) / n, 0.52) for i in range(n)]
-        usable_dur = max(0.5, dur - 0.25)
+        usable_dur = max(0.5, dur - (0.55 if color_mode == "scene" else 0.25))
         slice_s = usable_dur / n
         mods: list[dict[str, Any]] = []
         for k, el in enumerate(labels):
@@ -2740,9 +2773,11 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
                 ops.append({"kind": "text", "s": kt, "x": int(round(W / 2)), "y": int(round(H * 0.072)),
                             "size": max(30, int(round(H * 0.055))), "color": ink, "bold": True,
                             "anchor": "mm", "t0": 0.0, "t1": round(dur, 3), "instant": True})
-        out_scenes.append({"sid": f"S{si}", "dur": dur, "mods": mods, "ops": ops})
+        out_scenes.append({"sid": f"S{si}", "dur": dur, "mods": mods, "ops": ops,
+                           "color_group": color_mode == "scene"})
     plan = {
         "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
+        "color_mode": color_mode,
         "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1400.0, "scenes": out_scenes,
     }
     atomic_write_json(job_dir / "modules-plan.json", plan)
@@ -2750,10 +2785,12 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     return plan
 
 
-def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_image: int, pen_text: str, include_key_text: bool, include_subtitles: bool, stroke_detail: str) -> None:
+def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_image: int, pen_text: str, include_key_text: bool, include_subtitles: bool, stroke_detail: str, render_mode: str = "elements", color_mode: str = "element") -> None:
     job_dir = JOBS_DIR / job_id
     try:
         config = load_config()
+        render_mode = normalized_render_mode(render_mode)
+        color_mode = normalized_color_mode(color_mode)
         aspect_ratio = normalize_aspect_ratio(JOBS.get(job_id, {}).get("aspect_ratio"))
         voice = job_dir / "voice.wav"
         duration = probe_duration(voice)
@@ -2843,9 +2880,9 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
             scenes_per_image = 1
         elif fit_scene_durations(scenes, duration):
             atomic_write_json(plan_path, scenes)
-        if not infographic and os.environ.get("CS_BOARD_MODULES", "1").strip() != "0":
+        if not infographic and render_mode == "elements" and os.environ.get("CS_BOARD_MODULES", "1").strip() != "0":
             update_job(job_id, duration=duration, scenes=len(scenes), boards=len(scenes), checkpoint="plan_done")
-            generate_modules_plan(config, job_id, job_dir, scenes, style, include_key_text, aspect_ratio, reference_images)
+            generate_modules_plan(config, job_id, job_dir, scenes, style, include_key_text, aspect_ratio, reference_images, color_mode)
             queue_for_stage(job_id, "render", "准备本地渲染", 78)
             start_render_task(render_generated_job, job_id, scenes, [[s] for s in scenes], pen_text,
                               include_subtitles, stroke_detail, duration, False)
@@ -3361,7 +3398,12 @@ def enqueue_job_from_checkpoint(job_id: str, item: dict[str, Any]) -> None:
     stroke_detail = stroke_detail if stroke_detail in {"light", "standard", "detailed", "full"} else "detailed"
     if item.get("job_type") == "rerender":
         queue_for_stage(job_id, "render", "正在恢复本地渲染", max(1, int(item.get("progress", 1))))
-        if is_infographic_job(job_id):
+        if (job_dir / "modules-plan.json").exists():
+            scenes = json.loads((job_dir / "plan.json").read_text(encoding="utf-8"))
+            duration = probe_duration(job_dir / "voice.wav")
+            start_render_task(render_generated_job, job_id, scenes, [[s] for s in scenes], pen_text,
+                              include_subtitles, stroke_detail, duration, False)
+        elif is_infographic_job(job_id):
             scenes = json.loads((job_dir / "plan.json").read_text(encoding="utf-8"))
             duration = probe_duration(job_dir / "voice.wav")
             boards = [[scene] for scene in scenes]
@@ -3374,9 +3416,11 @@ def enqueue_job_from_checkpoint(job_id: str, item: dict[str, Any]) -> None:
         raise RuntimeError("旧任务缺少可恢复的文案，请从历史记录重新提交")
     reference = next(iter(sorted(job_dir.glob("reference.*"))), job_dir / "reference.wav")
     task = (job_id, copy, str(item.get("style", DEFAULT_STYLE)), reference, scenes_per_image, pen_text, include_key_text, include_subtitles, stroke_detail)
+    rmode = normalized_render_mode(item.get("render_mode"))
+    cmode = normalized_color_mode(item.get("color_mode"))
     if valid_media_file(job_dir / "voice.wav"):
         queue_for_stage(job_id, "model", "已恢复配音，等待继续模型任务", max(14, int(item.get("progress", 14))))
-        MODEL_QUEUE.put(task)
+        MODEL_QUEUE.put(task + (rmode, cmode))
     else:
         if not reference.exists():
             raise RuntimeError("任务缺少参考音频，无法从断点继续")
@@ -3868,6 +3912,8 @@ async def create_job(
     include_key_text: bool = Form(True),
     include_subtitles: bool = Form(True),
     stroke_detail: str = Form("detailed"),
+    render_mode: str = Form("elements"),
+    color_mode: str = Form("element"),
     reference: UploadFile | None = File(None),
     voice_id: str = Form(""),
     reference_mode: str = Form("standard"),
@@ -3964,6 +4010,8 @@ async def create_job(
     aspect_ratio = normalize_aspect_ratio(aspect_ratio)
     scenes_per_image = max(1, min(4, scenes_per_image))
     stroke_detail = stroke_detail if stroke_detail in {"light", "standard", "detailed", "full"} else "detailed"
+    render_mode = normalized_render_mode(render_mode)
+    color_mode = normalized_color_mode(color_mode)
     task_name = normalized_task_name(task_name, script, job_id)
     now = time.time()
     with LOCK:
@@ -3981,6 +4029,7 @@ async def create_job(
             "copy": script.strip(),
             "pen_text": pen_text.strip()[:12], "include_key_text": include_key_text,
             "include_subtitles": include_subtitles,
+            "render_mode": render_mode, "color_mode": color_mode,
             "stroke_detail": stroke_detail, "can_rerender": False,
             "current_phase": None, "phase_started_at": None, "total_elapsed": 0.0,
         }
@@ -4145,6 +4194,8 @@ def get_job_parameters(job_id: str) -> dict[str, Any]:
         "include_key_text": bool(selected.get("include_key_text", source.get("include_key_text", True))),
         "include_subtitles": bool(selected.get("include_subtitles", source.get("include_subtitles", True))),
         "stroke_detail": str(selected.get("stroke_detail", source.get("stroke_detail", "detailed"))),
+        "render_mode": normalized_render_mode(selected.get("render_mode", inferred_render_mode(source_id, source))),
+        "color_mode": normalized_color_mode(selected.get("color_mode", source.get("color_mode"))),
         "reference": asset_descriptor(source_id, reference.name if reference else None),
         "style_reference": asset_descriptor(source_id, style_filename),
         "characters": characters,
@@ -4191,6 +4242,11 @@ def get_job_gallery(job_id: str) -> dict[str, Any]:
         (path for path in job_dir.glob("board-*.png") if re.fullmatch(r"board-\d+\.png", path.name)),
         key=lambda path: int(re.search(r"\d+", path.stem).group()) if re.search(r"\d+", path.stem) else 0,
     )
+    mod_dir = job_dir / "mods"
+    mod_images = sorted((path for path in mod_dir.glob("s*_e*.png") if re.fullmatch(r"s\d+_e\d+\.png", path.name)),
+                        key=lambda p: (int(re.search(r"s(\d+)", p.name).group(1)), int(re.search(r"e(\d+)", p.name).group(1)))) if mod_dir.is_dir() else []
+    if mod_images and not images:
+        images = mod_images
     try:
         manifest = json.loads((job_dir / "boards.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -4198,7 +4254,15 @@ def get_job_gallery(job_id: str) -> dict[str, Any]:
     if not isinstance(manifest, list):
         manifest = []
     items: list[dict[str, Any]] = []
+    is_mod_gallery = bool(images) and images[0].parent.name == "mods"
     for path in images:
+        if is_mod_gallery:
+            mscene = re.search(r"s(\d+)", path.name)
+            mpage = int(mscene.group(1)) if mscene else len(items) + 1
+            items.append({"name": path.name, "page": mpage,
+                          "url": f"/api/jobs/{job_id}/images/{path.name}?v={path.stat().st_mtime_ns}",
+                          "size": path.stat().st_size, "prompt": "", "scene_numbers": [mpage]})
+            continue
         match = re.search(r"\d+", path.stem)
         page = int(match.group()) if match else len(items) + 1
         board = manifest[page - 1] if page <= len(manifest) and isinstance(manifest[page - 1], dict) else {}
@@ -4218,9 +4282,14 @@ def get_job_gallery(job_id: str) -> dict[str, Any]:
 
 @app.get("/api/jobs/{job_id}/images/{filename}")
 def get_job_generated_image(job_id: str, filename: str) -> FileResponse:
-    if job_id not in JOBS or not re.fullmatch(r"board-\d+\.png", filename):
+    if job_id not in JOBS:
         raise HTTPException(404, "图片不存在")
-    path = JOBS_DIR / job_id / filename
+    if re.fullmatch(r"board-\d+\.png", filename):
+        path = JOBS_DIR / job_id / filename
+    elif re.fullmatch(r"s\d+_e\d+\.png", filename):
+        path = JOBS_DIR / job_id / "mods" / filename
+    else:
+        raise HTTPException(404, "图片不存在")
     if not valid_image_file(path):
         raise HTTPException(404, "图片不存在或尚未生成")
     return FileResponse(path, media_type="image/png")
@@ -4299,7 +4368,8 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
         raise HTTPException(404, "历史任务不存在")
     source_dir = JOBS_DIR / job_id
     required = [source_dir / "voice.wav", source_dir / "plan.json"]
-    if any(not path.exists() for path in required) or not list(source_dir.glob("board-*.png")):
+    source_modules = bool((source_dir / "modules-plan.json").exists() and list((source_dir / "mods").glob("s*_e*.png")))
+    if any(not path.exists() for path in required) or not (list(source_dir.glob("board-*.png")) or source_modules):
         raise HTTPException(400, "该任务缺少配音、分镜计划或原图，无法重新渲染")
     with LOCK:
         pending = sum(1 for item in JOBS.values() if item.get("status") in {"queued", "running"})
@@ -4313,15 +4383,36 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
     pen_text = str(payload.get("pen_text", source.get("pen_text", ""))).strip()[:12]
     include_key_text = bool(payload.get("include_key_text", source.get("include_key_text", True)))
     include_subtitles = bool(payload.get("include_subtitles", source.get("include_subtitles", True)))
+    color_mode = normalized_color_mode(payload.get("color_mode", source.get("color_mode")))
+    render_mode = "elements" if source_modules else "boards"
     new_id = uuid.uuid4().hex[:12]
     target_dir = JOBS_DIR / new_id
     target_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("voice.wav", "plan.json", "boards.json"):
+    for name in ("voice.wav", "plan.json", "boards.json", "modules-plan.json"):
         candidate = source_dir / name
         if candidate.exists():
             shutil.copy2(candidate, target_dir / name)
     for image in source_dir.glob("board-*.png"):
         shutil.copy2(image, target_dir / image.name)
+    if source_modules:
+        shutil.copytree(source_dir / "mods", target_dir / "mods", dirs_exist_ok=True)
+    if render_mode == "elements" and (target_dir / "modules-plan.json").exists():
+        plan_scenes = json.loads((target_dir / "plan.json").read_text(encoding="utf-8"))
+        mp = json.loads((target_dir / "modules-plan.json").read_text(encoding="utf-8"))
+        mp_ink = list(((mp.get("style_override") or {}).get("palette") or {}).get("ink") or [30, 41, 55])
+        mp_w, mp_h = int(mp.get("width", 1440)), int(mp.get("height", 810))
+        for i, sc in enumerate(mp.get("scenes") or []):
+            sc["color_group"] = color_mode == "scene"
+            scene_plan = plan_scenes[i] if i < len(plan_scenes) and isinstance(plan_scenes[i], dict) else {}
+            kt = str(scene_plan.get("key_text") or scene_plan.get("title") or "").strip()
+            if include_key_text and kt:
+                sc["ops"] = [{"kind": "text", "s": kt, "x": int(round(mp_w / 2)), "y": int(round(mp_h * 0.072)),
+                              "size": max(30, int(round(mp_h * 0.055))), "color": mp_ink, "bold": True,
+                              "anchor": "mm", "t0": 0.0, "t1": round(float(sc.get("dur", 1)), 3), "instant": True}]
+            else:
+                sc["ops"] = []
+        mp["color_mode"] = color_mode
+        atomic_write_json(target_dir / "modules-plan.json", mp)
     now = time.time()
     with LOCK:
         JOBS[new_id] = {
@@ -4336,11 +4427,17 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
             "task_name": task_name,
             "scenes_per_image": scenes_per_image, "pen_text": pen_text,
             "include_key_text": include_key_text, "include_subtitles": include_subtitles,
+            "render_mode": render_mode, "color_mode": color_mode,
             "stroke_detail": detail, "can_rerender": False,
             "current_phase": None, "phase_started_at": None, "total_elapsed": 0.0,
         }
         _persist_job_locked(new_id)
-    if is_infographic_job(new_id):
+    if render_mode == "elements" and (target_dir / "modules-plan.json").exists():
+        scenes = json.loads((target_dir / "plan.json").read_text(encoding="utf-8"))
+        duration = probe_duration(target_dir / "voice.wav")
+        boards = [[scene] for scene in scenes]
+        start_render_task(render_generated_job, new_id, scenes, boards, pen_text, include_subtitles, detail, duration, False)
+    elif is_infographic_job(new_id):
         scenes = json.loads((target_dir / "plan.json").read_text(encoding="utf-8"))
         duration = probe_duration(target_dir / "voice.wav")
         boards = [[scene] for scene in scenes]

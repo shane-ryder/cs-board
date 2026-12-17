@@ -96,7 +96,8 @@ def main() -> int:
                 if key in o and isinstance(o[key], list):
                     o[key] = tuple(o[key])
             ops.append(o)
-        scenes.append({"sid": str(sc.get("sid", f"S{i}")), "dur": float(sc["dur"]), "mods": mods, "ops": ops})
+        scenes.append({"sid": str(sc.get("sid", f"S{i}")), "dur": float(sc["dur"]), "mods": mods, "ops": ops,
+                       "color_group": bool(sc.get("color_group"))})
     if not scenes:
         raise RuntimeError("modules plan contains no scenes")
 
