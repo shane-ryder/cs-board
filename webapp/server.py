@@ -3204,18 +3204,29 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             local = k % PAGE_CAP
             page_labels = labels[pg * PAGE_CAP:(pg + 1) * PAGE_CAP]
             npg = len(page_labels)
-            slots = MODULE_SLOTS.get(npg) or [((i + 0.5) / npg, 0.52) for i in range(npg)]
-            fx, fy = slots[local]
-            weights = MODULE_CELL_WEIGHTS.get(npg) or [1.0] * npg
-            wsum = sum(weights)
-            cell_gap = max(14, int(round(W * 0.018)))
-            # disjoint horizontal cells inside the page viewport; world x adds pg*W on the long canvas
-            cell_start = ux0 + int(round(uw * sum(weights[:local]) / wsum))
-            cell_end = ux0 + int(round(uw * sum(weights[:local + 1]) / wsum))
-            cell_w = cell_end - cell_start
-            factor = [1.0, 0.92, 1.02, 0.96][local % 4]
-            sw = max(80, (cell_w - cell_gap) * factor)
-            sh = uh * 0.86 * factor
+            # bigger elements: 3-4 items use a 2-column grid (2x2) instead of one cramped row
+            _GRID_2 = [(0.0, 0.5, 0.02, 0.98, 0.26, 0.50, 1.0), (0.5, 1.0, 0.02, 0.98, 0.74, 0.50, 1.0)]
+            _GRID_3 = [(0.0, 0.5, 0.0, 0.51, 0.255, 0.265, 1.0), (0.5, 1.0, 0.0, 0.51, 0.745, 0.265, 1.0),
+                       (0.13, 0.87, 0.51, 1.0, 0.50, 0.755, 0.97)]
+            _GRID_4 = [(0.0, 0.5, 0.0, 0.50, 0.255, 0.265, 1.0), (0.5, 1.0, 0.0, 0.50, 0.745, 0.265, 1.0),
+                       (0.0, 0.5, 0.50, 1.0, 0.255, 0.735, 1.0), (0.5, 1.0, 0.50, 1.0, 0.745, 0.735, 1.0)]
+            if npg == 1:
+                xf0, xf1, yf0, yf1, cxf, cyf, fac = (0.0, 1.0, 0.0, 1.0, 0.5, 0.5, 1.0)
+            elif npg == 2:
+                xf0, xf1, yf0, yf1, cxf, cyf, fac = _GRID_2[local % 2]
+            elif npg == 3:
+                xf0, xf1, yf0, yf1, cxf, cyf, fac = _GRID_3[local % 3]
+            else:
+                xf0, xf1, yf0, yf1, cxf, cyf, fac = _GRID_4[local % 4]
+            cell_start = ux0 + int(round(uw * xf0))
+            cell_end = ux0 + int(round(uw * xf1))
+            cell_top = uy0 + int(round(uh * yf0))
+            cell_bot = uy0 + int(round(uh * yf1))
+            cell_w = max(80, cell_end - cell_start)
+            cell_h = max(60, cell_bot - cell_top)
+            cell_gap = max(10, int(round(W * 0.010)))
+            sw = max(100, (cell_w - cell_gap) * fac)
+            sh = max(80, cell_h * 0.88 * fac)
             aspect = _element_bbox_aspect(mods_dir / f"s{si:02d}_e{k + 1}.png")
             if aspect >= sw / sh:
                 w = sw
@@ -3223,15 +3234,19 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             else:
                 h = sh
                 w = sh * aspect
-            w = max(120, int(round(w)))
-            h = max(90, int(round(h)))
-            jy = ((si * 13 + k * 29) % 11 - 5) * 0.006 * H
-            cx_local = cell_start + cell_w / 2
-            cy = uy0 + fy * uh + jy
-            left_lim = cell_start + cell_gap / 2 + w / 2
-            right_lim = cell_end - cell_gap / 2 - w / 2
+            w = max(140, int(round(w)))
+            h = max(100, int(round(h)))
+            jy = ((si * 13 + k * 29) % 11 - 5) * 0.004 * H
+            cx_local = ux0 + uw * cxf
+            cy = uy0 + uh * cyf + jy
+            left_lim = cell_start + min(cell_gap, 14) / 2 + w / 2
+            right_lim = cell_end - min(cell_gap, 14) / 2 - w / 2
             if left_lim <= right_lim:
                 cx_local = min(max(cx_local, left_lim), right_lim)
+            top_lim = cell_top + w * 0.0 + h / 2
+            bot_lim = cell_bot - h / 2
+            if top_lim <= bot_lim:
+                cy = min(max(cy, top_lim), bot_lim)
             cx_local = min(max(cx_local, ux0 + w / 2), ux1 - w / 2)
             cy = min(max(cy, uy0 + h / 2), uy1 - h / 2)
             cx_world = pg * W + cx_local
@@ -3245,11 +3260,8 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
                 maxdraw_val = round(maxdraw, 3)
             else:
                 maxdraw_val = round(max(0.4, slice_s - hold_s), 3)
-            lws = scene.get("element_line_weights")
-            if isinstance(lws, list) and k < len(lws):
-                el_w = _line_weight_value(lws[k], _line_weight_value(scene.get("line_weight"), 1))
-            else:
-                el_w = _line_weight_value(scene.get("line_weight"), 1)
+            # user feedback: fine lines everywhere — thicker/context-bold lines blob at this size
+            el_w = 0
             mods.append({
                 "image": f"mods/s{si:02d}_e{k + 1}.png", "cx": int(round(cx_world)), "cy": int(round(cy)),
                 "w": w, "start": st, "maxdraw": maxdraw_val, "line_weight": el_w,

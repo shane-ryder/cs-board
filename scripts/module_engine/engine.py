@@ -244,7 +244,8 @@ def prep_asset(path, width, style, detail="detailed", line_weight=1):
         thick = dilate(stroke, 1) & fg_s
         final[thick] = np.array(ink, dtype=np.uint8)
     base_draw = int(style.get("line", {}).get("draw_dilate", 1))
-    draw_di = max(0, base_draw + (lw - 1))
+    # fine/normal both draw with the normal pen width; only bold adds a thicker ink stroke
+    draw_di = base_draw if lw <= 1 else base_draw + (lw - 1)
     d = {"key": str(path), "w": tw, "h": th, "trails": trails, "total_len": total_len,
          "bold": bold, "final": final, "fg": fg_s, "line_weight": lw, "draw_dilate": draw_di}
     _PROC[key] = d
