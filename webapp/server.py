@@ -806,12 +806,14 @@ def build_narrative_context_plan(config: dict[str, Any], copy: str, duration: fl
 Narration (<total {duration:.1f}s>):
 \"\"\"{copy}\"\"\"
 
-Break the narration into visual CONTEXT segments:
-- A context is one continuous frame/idea. It normally spans 1-3 consecutive sentences that keep describing the SAME setting, mechanism, comparison or logical step. Open a NEW context only when the narration clearly moves to a different subject, scene, question or step. Never switch context just because one sentence ended while the narration is still explaining the current frame.
-- Contexts must cover the whole narration in spoken order. Each next context's start_quote must be an EXACT VERBATIM substring copied from the narration, preferably the first words of a sentence where the new context starts. The first context starts with the very first words of the narration.
-- For each context give 1-8 elements, in the order the narration calls for them. Let the narration decide the number: 1 when one main visual says it, 2-3 for a short progression, 4-8 when the topic keeps going on the same setting/mechanism. The renderer lays a context out on one extended whiteboard canvas (3 elements per viewport area): past 3 elements it automatically pans/drags the canvas to new space while earlier drawings stay on the previous area. So do NOT open a new context just because there are many details — keep the SAME context/canvas while the same topic/setting continues, and open a new context only when the narration really moves to another topic/setting/idea. NEVER pad elements and do not invent objects the narration does not call for.
-- Each element is an object: {{"prompt": "<isolated concrete drawable English element, subject + action/object, no text/numbers/letters/signs/scenery>", "trigger_quote": "<EXACT VERBATIM phrase of 2-10 words from inside this context's narration, spoken exactly when this element should start being drawn>"}}.
-- trigger_quote must be an exact substring of the narration within this context (at/after start_quote and before the next context's start_quote). List elements in nondecreasing trigger order. If the narration introduces two elements with one phrase, they may reuse that same trigger_quote (they will draw one after the other).
+Design the visuals like a sparse, long-hold whiteboard explainer (reference rhythm):
+- Divide the narration into FEW, LONG visual CONTEXT boards. For a 30-60 second narration use only 2-3 contexts total; each context usually covers 2-5 consecutive sentences (roughly 12-25 seconds). NEVER make one context per sentence.
+- A context is one coherent chapter/theme shown on one continuous whiteboard. Keep the same context while the narration explains, gives examples or details of the same theme; open a new context only at a real chapter/topic change. Contexts cover the whole narration in spoken order; each next context's start_quote is an EXACT VERBATIM substring from the narration (prefer the first words of the sentence where the new chapter begins). The first context starts with the very first words of the narration.
+- Each context has only 2-4 elements total (maximum 5), shown as one growing board. One element = one visual group (may combine a subject and its closely related objects, e.g. a tax office with a large coin pile). Count is driven by the narration: 1-2 if it only needs one main visual, 2-4 for a clear progression. Do NOT give an element for every sentence and NEVER pad to 3. Most sentences add nothing new.
+- Add a new element only when the narration first mentions a CONCRETE object, number, tax/example or a clear visual turn — then that icon stays on the board for all following explanations. Do not invent objects the narration does not call for.
+- Space the element triggers: leave a real dwell between elements — in a 30-60 second narration, trigger spacing should normally be 4-8 seconds (at least 3 seconds apart); never place two distinct elements within 3 seconds. If the narration lists several items in one breath, combine them into ONE compound element (e.g. "five coloured tax-period blocks in a row") instead of many elements.
+- Each element is an object: {{"prompt": "<isolated concrete drawable English element, subject + action/objects, no text/numbers/letters/signs/scenery>", "trigger_quote": "<EXACT VERBATIM phrase of 2-10 words from inside this context's narration, spoken when this element should start being drawn>"}}.
+- trigger_quote must be an exact substring of the narration within this context (at/after start_quote and before the next context's start_quote); list elements in nondecreasing trigger order.
 - Elements describe visible objects/actions only: never ask the image to print words/numbers/signs, never invent numbers/years/chart values. No scenery/background/ground line.
 - {people_rule}
 - key_text: short English on-screen keyword phrase (2-5 words, <=26 characters, no punctuation) summarizing the context.
@@ -826,13 +828,15 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
 旁白（总时长约 {duration:.1f} 秒）：
 \"\"\"{copy}\"\"\"
 
-把旁白划分成视觉“语境段”（context）：
-- 一个语境段对应同一幅连续画面/同一个意思，通常包含 1～3 个连续句子；只有当旁白明显切换到新的对象、场景、问题或逻辑步骤时才开新语境。绝不能因为一句话结束了就换画面——如果旁白仍在解释当前画面，就继续停留在当前语境。
-- 语境段必须按口播顺序完整覆盖旁白。每个后续语境段的 start_quote 必须是旁白中的逐字原文片段（最好从新语境开始的那句话开头起），第一段从旁白第一个字开始。
-- 每段给 1～8 个元素，按旁白提到的顺序排列；数量由叙事决定：一个主要画面就用 1 个，短推进用 2～3 个，同一话题/机制持续讲下去可用 4～8 个。渲染器会把一个语境段铺在一张加长白板画布上（每屏区域最多 3 个元素）：超过 3 个元素会自动拖拽/平移画布到新的空白区域，之前的画还留在原位。所以不要因为细节多就另开一段——只要话题/场景没变就保持在同一个语境段/同一张长画布上；只有旁白真的换到另一个话题、场景或意思时才开新语境。不要凑数，不要编造旁白没提到的物体。
-- 每个元素格式：{{"prompt": "<孤立、具体可画的中文元素，主体+动作/物体，不要文字、数字、招牌、场景>", "trigger_quote": "<本语境旁白中的逐字原文短语2～10词，念到这句时开始画这个元素>"}}。
-- trigger_quote 必须在本语境范围内（start_quote 之后、下一段 start_quote 之前）逐字出现；元素按 trigger 的时间顺序排列；同一句引出两个元素时可共用一个 trigger_quote（会依次画完）。
-- 只写可见的物体/动作，不要文字、数字、年份、图表数值、场景背景、地面线。
+按“白板停留久、视觉变化少”的参考节奏设计画面：
+- 把旁白分成**少而长的语境白板（context）**：30～60 秒的旁白只做 2～3 个语境板，每块通常承载 2～5 个连续句子（约 12～25 秒）。绝不按每句一幕来切。
+- 一个语境段=一个完整章节/主题，画在同一块连续白板上。旁白在解释同一主题、举例、补充细节时保持同一块板；只有真的换章节/话题时才开新语境。语境段按口播顺序完整覆盖旁白；后续段的 start_quote 必须是旁白逐字原文（最好从新章节那句话开头起），第一段从旁白第一个字开始。
+- 每块板总共只放 2～4 个元素（最多 5 个），像图标逐步累积。每个元素=一组画面（可以是一个主体加上与它紧密相关的一组物件，如“税务局+大堆税币”）。数量由叙事决定：只讲一个主体就 1～2 个，有推进用 2～4 个；**不要每句配一个，也不要凑满 3 个**，大多数句子不新增元素。
+- 只有旁白第一次说到**具体物件、数字、税种或例子 / 明确的画面转折**时才加一个元素；加完之后它在后面的解释里一直留在板上。不要编造旁白没提到的物体。
+- 元素触发要留停顿：30～60 秒的旁白里，元素触发间隔通常应 4～8 秒（至少隔 3 秒），绝不把两个不同元素放在 3 秒以内；如果旁白一口气列举多个东西，就合并成 ONE 个组合元素（例如“一排代表五个时期的彩色方块”），不要拆成很多个。
+- 每个元素格式：{{"prompt": "<孤立、具体可画的中文元素，主体+动作/物件，不要文字、数字、招牌、场景>", "trigger_quote": "<本语境旁白中的逐字原文短语2～10词，念到这句时开始画这个元素>"}}。
+- trigger_quote 必须在本语境范围内（start_quote 之后、下一段 start_quote 之前）逐字出现；元素按 trigger 时间顺序排列。
+- 只写可见的物体/动作，不要文字、数字、年份、图表数值、景背景、地面线。
 - {people_rule}
 - key_text：4～10 个汉字的关键词，无标点，准确概括本语境。
 - context：一句中文说明整幅画面的意思。
@@ -920,7 +924,7 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
         sp, ep = starts_pos[ci], end_positions[ci]
         text = copy[sp:ep].strip()
         dur_s = (ms_bounds[ci + 1] - ms_bounds[ci]) / 1000.0
-        els = item["elements"][:8]
+        els = item["elements"][:5]
         n = len(els)
         prompts: list[str] = []
         step_quotes: list[str] = []
@@ -3104,7 +3108,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     mods_dir.mkdir(parents=True, exist_ok=True)
     tasks: list[tuple[int, int, dict[str, Any], str, Path]] = []
     for si, scene in enumerate(scenes, 1):
-        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:8]
+        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:5]
         if not labels:
             labels = [str(scene.get("concept") or scene.get("title") or "main subject")]
         for k, el in enumerate(labels, 1):
@@ -3159,12 +3163,12 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     uw, uh = ux1 - ux0, uy1 - uy0
     out_scenes: list[dict[str, Any]] = []
     for si, scene in enumerate(scenes, 1):
-        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:8]
+        labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:5]
         if not labels:
             labels = [str(scene.get("concept") or scene.get("title") or "main subject")]
         n = len(labels)
         dur = int(scene["duration_ms"]) / 1000.0
-        PAGE_CAP = 3                          # 3 elements per viewport page; more → long canvas
+        PAGE_CAP = 4                          # 4 elements per viewport page; more → long canvas
         pages = max(1, (n + PAGE_CAP - 1) // PAGE_CAP)
         canvas_w = W * pages
         trig = scene.get("element_starts")
@@ -3260,12 +3264,12 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
         out_scenes.append({"sid": f"S{si}", "dur": dur, "mods": mods, "ops": ops,
                            "canvas_w": canvas_w, "pan": pan_events,
                            "color_group": color_mode == "scene"})
-    trans_pool = ["fade", "slide_left", "slide_up", "drag_left", "slide_right", "drag_down",
-                  "zoom_fade", "drag_up", "slide_down", "fade", "drag_right", "slide_left"]
+    # reference study: board changes are same-background swaps, not flashy moves → quick subtle fade
+    trans_pool = ["fade", "fade", "slide_left", "fade"]
     transitions: list[dict[str, Any]] = []
     for bi in range(max(0, len(out_scenes) - 1)):
         tp = trans_pool[bi % len(trans_pool)]
-        tdur = 0.85 if tp.startswith("drag") else (0.65 if tp in ("fade", "zoom_fade") else 0.70)
+        tdur = 0.36 if tp == "fade" else 0.50
         transitions.append({"type": tp, "dur": tdur})
     plan = {
         "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
