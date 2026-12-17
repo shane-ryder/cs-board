@@ -1632,7 +1632,7 @@ For each scene output ONLY the JSON fields title, key_text, concept, elements. D
 - title: a short English title (2-6 words).
 - key_text: a short English on-screen keyword phrase (2-5 words, max 26 characters, no punctuation) that accurately summarizes this scene.
 - concept: 1-2 English sentences describing the single concrete visual event of this scene.
-- elements: exactly 3 concrete, drawable English phrases in narrative order; each must include a subject and an action or object; no abstract words.
+- elements: exactly 3 concrete, drawable English phrases in narrative order; each must include a subject and an action or object; no abstract words. Describe visible objects and actions only — never ask the image to print words or numbers, and never write phrases like "a document reads X" or "a sign says X" (numbers belong in key_text and the narration, not in the image scene description). Never invent numbers, years or chart values that are not stated in the narration; if the narration gives no number, describe plain objects, charts or arrows.
 - Decide per scene whether people belong in this part of the story. Whenever the narration involves human action or a human setting — production, manufacturing, factory work, stitching, shopping, decision-making, analysis or presenting — the element MUST name the concrete person and their action (for example "A Chinese factory worker assembles goods on a production line", "A Vietnamese seamstress stitches a sneaker at a sewing machine", "An analyst points at the falling import bar"). Do not replace people with only machines or buildings. Purely numerical, chart, map, route or object elements stay people-free. Never leave a person to be guessed by the image model, and never add extra presenters or bystanders to elements that do not mention a person. When the same character or presenter recurs, keep the same identity and appearance.
 {en_character_rule}
 {paper_rule}
@@ -1645,7 +1645,7 @@ Fixed scenes:
 总口播时长约 {duration:.1f} 秒。风格：{style}。
 严格按幕输出 title、key_text、concept、elements，不要输出或改写原文。
 key_text 是给观众看的中文重点短语，必须准确概括本幕原文，只写 4～10 个汉字，不加标点，不得编造原文没有的观点。
-elements 必须是恰好 3 个具体可画的中文短语，按叙事顺序排列；每项必须包含主体和动作或物体，禁止使用抽象词。
+elements 必须是恰好 3 个具体可画的中文短语，按叙事顺序排列；每项必须包含主体和动作或物体，禁止使用抽象词；只描述可见物体和动作，不要写“文件上写着X”“牌子上写X”这类让图片打印文字/数字的短语（数字留给 key_text 和旁白）；不得编造台词里没有的数字、年份或图表数值，原文没给数字时只描述普通物体、图表或箭头。
 人物按具体内容来定：只要这一幕涉及人的行为或人的场景——生产、制造、工厂作业、缝制、消费、决策、讲述或分析——对应元素的短语里必须明确写出具体人物及动作（例如“一名中国工人在流水线上装配产品”“一名越南缝纫工在缝纫机前缝鞋”“一名分析师指着下降的进口柱状图”），不要只用机器或建筑代替人。纯数字、图表、地图、路线或物体的元素保持无人物。不要靠图片模型自行猜人物，也不要给没写人物的元素强行加讲解者、主持或路人；同一角色或讲解者重复出现时保持身份与外观一致。
 {character_rule}
 {paper_rule}
@@ -2640,24 +2640,68 @@ def module_style_override(style: str) -> dict[str, Any]:
     return dict(MODULE_STYLE_OVERRIDES.get(style) or MODULE_STYLE_OVERRIDES["极简细线平涂"])
 
 
-def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str:
-    """Prompt for one isolated element image (transparent-keyed module, no text, flat background)."""
-    subject = str(element).strip()
-    recipe = style_recipe(style)
-    if copy_language(str(scene.get("text", ""))) == "en":
-        char_rule = ("Only draw a person if this element text explicitly names a person or role (e.g. presenter, analyst, worker, shopper). "
-                     "If it does not mention any person, draw NO people at all — never add a presenter, host, bystander or silhouette. "
-                     "If a presenter is explicitly named, use the same ordinary Western analyst/explainer (dark casual top, short brown hair).")
-        return (f"{recipe}\nScene element: {subject}. Draw ONLY this single isolated subject (or tightly related small group), centered on a flat, "
-                f"uniform, plain solid background with at least 12% empty margin; no scenery, no ground line, no horizon, no cast shadow, no glow, "
-                f"no frame, no texture, no border. {char_rule} No text, no letters, no numbers, no logos, no watermark, no title, no banner, "
-                f"no underline, no Chinese characters anywhere.")
-    char_rule = ("只有这个元素的描述明确提到人物或角色（如讲解者、分析师、工人、顾客）时才画人；如果描述里没有任何人物，"
-                 "就完全不画人，绝不自行添加讲解者、主持、路人或人形剪影；明确要求讲解者时使用与前文一致的固定主角形象。")
-    return (f"{recipe}\n画面元素：{subject}。只画这一个孤立主体（或紧密相关的小组合），居中，四周留出至少 12% 空白；"
-            f"纯色平整单色背景，无场景、无地面、无地平线、无投影、无光晕、无边框、无底纹。{char_rule}"
-            "禁止任何文字、字母、数字、Logo、水印、标题、横幅、下划线或中文字符。")
+STYLE_RECIPE_EN: dict[str, str] = {
+    "极简细线平涂": "Warm off-white paper background; thin crisp dark blue-black fineliner outlines (about 0.3 mm, slightly hand-wobbled); muted flat colour blocks (burnt orange, dusty blue, sage green, warm sand, soft grey); clean readable shapes and generous whitespace; no thick marker lines, gradients, photorealism or 3D.",
+    "极简粗线简笔白板风": "Warm white clean background; friendly rounded thick black marker outlines; highly simplified people and objects; sparse flat accents in orange and cobalt blue; almost no shadows, texture or fine detail; generous whitespace; like a quick clean whiteboard sketch.",
+    "极简商务涂鸦风": "Cool white to very light grey background; precise deep navy geometric outlines; cobalt blue and teal accents; tidy cards, flow arrows, charts and icons; crisp restrained lines and regular spacing; professional business and tech explainer look; no warm paper or loose handwritten strokes.",
+    "暖米黄素描白板风": "Warm cream sketchbook paper; realistic graphite pencil lines with soft hatching and varied pencil pressure; desaturated ochre and slate-blue accents; visible paper grain and sketch construction details; tactile editorial sketchbook feel, not bold flat icons.",
+    "粗线扁平国风卡通": "Warm xuan-paper background; thick dark brown outlines; saturated flat blocks of vermilion, jade green and indigo; lively simplified proportions; restrained cloud motifs and brush rhythm; modern Chinese-style illustrated explainer; no realistic sketch or Western business flat design.",
+    "爆款高热吸睛风": "Bright yellow high-energy background; ultra-thick black outlines; vivid orange-red and electric cobalt blocks; exaggerated friendly expressions and gestures; radial burst shapes, speed lines and bold diagonal composition; big immediate subject and strong contrast like a viral video cover; clean outlines, no clutter.",
+    "黑金科技发布会风": "Deep black and charcoal background; metallic gold main outlines and highlights with a touch of electric cyan; refined ring HUDs, geometric data structures and stage-like lighting; premium authoritative high-tech keynote feel; no warm paper or cute hand-drawn look.",
+    "清新治愈手账风": "Cream white paper; soft rounded hand-drawn lines; low-saturation watercolour in sage green, peach pink, butter yellow and sky blue; a few washi tapes, stickers and botanical touches; airy warm healing lifestyle journal feel with whitespace; no heavy black lines or high-contrast business charts.",
+    "复古报纸拼贴风": "Warm grey newsprint background; black ink subjects, vintage red accent blocks, halftone dots, silkscreen grain and torn-paper edges; people and objects look cut out and re-collaged; bold gritty editorial magazine feel; no smooth gradients or modern flat infographics.",
+    "纸感隐喻拼贴风": "Warm off-white handmade paper with visible fibres, torn edges, slight creases and hand-cut marks; subjects built from layered paper cut-outs with soft drop shadows; adult cartoon proportions, round white eyes and tiny black pupils; limited palette of beige, charcoal, deep grey, warm grey, coral red and dusty pink, gold-yellow only for key turns; one clear main structure or metaphor per image, generous whitespace; no photorealism, glossy 3D, flat vector icons, children's stickers, neon UI, text, logos or watermark.",
+    "漫画墨线解释风": "Warm grey off-white paper background; confident black comic ink lines with varied line weight; grey tones and shading only with classic halftone dots, no soft gradients; black/white/grey dominant with at most two muted semantic colours per image (blue = input/content, orange = action/warning/cost, purple = process, green = success/done); relationships shown through concrete objects, paths and material changes, not decorative icons; no 3D, photorealism, smooth gradients, generic card grids, dashboards, clutter, logos or watermarks.",
+    "3D黏土趣味风": "Cute 3D clay stop-motion style; rounded toy-like proportions with subtle fingerprints; soft coral orange, teal, bright yellow and cream palette; warm studio lighting and gentle shadows; clear main subject; no 2D line art or photorealistic materials.",
+    "赛博霓虹漫画风": "Deep indigo to black background; cyan and magenta neon rim light; purple gradients and bold black comic outlines; restrained speed lines, holographic geometric shapes and futuristic creator-studio mood; dynamic dramatic composition while keeping faces and key objects clearly readable.",
+}
 
+
+STYLE_BRIEF_EN: dict[str, str] = {
+    "极简细线平涂": "thin clean dark-blue fineliner outlines on warm off-white paper, muted flat colour blocks (burnt orange, dusty blue, sage green, sand, soft grey), clean minimal shapes, generous whitespace.",
+    "极简粗线简笔白板风": "thick rounded black marker outlines on warm white, highly simplified shapes, sparse flat orange and cobalt accents, no shading, quick whiteboard sketch feel.",
+    "极简商务涂鸦风": "precise deep-navy geometric outlines on cool white, cobalt blue and teal accents, tidy flat business-explainer style.",
+    "暖米黄素描白板风": "graphite pencil sketch with soft hatching and varied pressure on warm cream paper, muted ochre and slate accents, editorial sketchbook feel.",
+    "粗线扁平国风卡通": "thick dark-brown outlines with saturated flat vermilion, jade green and indigo blocks on warm paper, modern Chinese-style flat cartoon with restrained cloud motifs.",
+    "爆款高热吸睛风": "ultra-thick black outlines, bright yellow background, vivid orange-red and electric cobalt blocks, bold comic energy, strong contrast.",
+    "黑金科技发布会风": "deep black background, metallic gold line work and highlights with faint electric cyan, premium high-tech keynote feel.",
+    "清新治愈手账风": "soft rounded hand-drawn lines, low-saturation watercolour in sage green, peach pink, butter yellow and sky blue on cream paper, light journal doodle feel.",
+    "复古报纸拼贴风": "warm grey newsprint, black ink with vintage red accents, halftone dots and torn-paper collage edges, retro editorial print feel.",
+    "纸感隐喻拼贴风": "layered hand-cut paper collage with torn edges, subtle drop shadows, muted beige charcoal and coral palette, adult picture-book papercraft feel.",
+    "漫画墨线解释风": "confident black comic ink lines with varied weight on warm off-white paper, classic halftone dot shadows, black-and-white with at most two muted accent colours (blue, orange, purple or green), editorial explainer look.",
+    "3D黏土趣味风": "cute 3D clay stop-motion look, rounded toy proportions, soft studio light, coral orange, teal, yellow and cream palette.",
+    "赛博霓虹漫画风": "deep indigo-black background with cyan and magenta neon rim light, bold black comic outlines, futuristic cyberpunk comic look.",
+}
+
+
+def element_style_recipe(style: str) -> str:
+    """Style recipe without character/pet clauses (element images must only contain what the element names)."""
+    recipe = style_recipe(style)
+    parts = re.split(r"(?<=[。；;])", recipe)
+    kept = [part for part in parts if not re.search(r"人物|角色|主角|讲解|边牧|主持|青年|男性|女性|人形|小人|宠物", part)]
+    cleaned = "".join(kept).strip()
+    return cleaned or recipe
+
+
+def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str:
+    """Short, unambiguous prompt for one isolated element image (subject first so truncation can't drop it)."""
+    subject = str(element).strip()
+    if copy_language(str(scene.get("text", ""))) == "en":
+        brief = STYLE_BRIEF_EN.get(style) or "clean hand-drawn explainer illustration with restrained flat colour."
+        return (
+            f"Draw an isolated illustration of: {subject}. "
+            f"Show only this subject (or tightly related objects that belong to it), centered with wide empty margins on a flat uniform plain light background; "
+            f"no scenery, no ground line, no shadow, no frame. Art style: {brief} "
+            "Do not add any presenter, bystander, pet, flag or extra object that is not mentioned in the subject above. "
+            "Draw NO text, letters, digits, numbers, labels, signs, logos, watermarks, stamps or Chinese characters anywhere. "
+            "Leave the top 14 percent of the canvas empty. This is a frame for an English-language explainer video."
+        )
+    char_rule = ("只有描述里明确提到人物或角色（如讲解者、分析师、工人、顾客）时才画人，没提到就不画人、不画狗或额外角色；"
+                 "明确要求讲解者时使用与前文一致的固定主角形象。")
+    brief = element_style_recipe(style)
+    return (f"画一张孤立元素的插画：{subject}。只画这一个主体（或与它紧密相关的小组合），居中、四周留出大片空白，纯色平整浅色背景；"
+            f"无场景、无地面、无投影、无边框。画风：{brief} {char_rule}"
+            "画面中不要出现任何文字、字母、数字、标签、招牌、水印、印章或中文；画布顶部约 14% 留空。")
 
 def _element_bbox_aspect(path: Path) -> float:
     try:
