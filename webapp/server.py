@@ -95,7 +95,8 @@ STYLE_PRESETS = {
     ),
     "极简细线平涂": (
         "暖米白纸张背景，使用细而利落的深蓝黑针管笔轮廓线（约0.3毫米均匀细线），"
-        "线条干净但带轻微手绘抖动；低饱和平涂色块（焦橙、雾蓝、鼠尾草绿、暖沙、柔灰）；"
+        "线条干净但带轻微手绘抖动；低饱和浅色平涂色块（焦橙、雾蓝、鼠尾草绿、暖沙、柔灰），整体明亮通透；"
+        "人物皮肤用浅肤色，头发用浅棕或柔灰蓝，衣服用浅色或中浅色（奶白、雾蓝、浅橙、鼠尾草绿、浅沙），避免黑色或深藏青大块衣物，五官用细线清晰可辨；"
         "造型简洁可读、留白充足；禁止粗马克笔线条、渐变阴影、写实摄影和三维材质。"
     ),
     "极简粗线简笔白板风": (
@@ -2587,7 +2588,7 @@ def voice_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
 
 
 MODULE_STYLE_OVERRIDES: dict[str, dict[str, Any]] = {
-    "极简细线平涂": {"palette": {"bg": [251, 248, 242], "ink": [30, 41, 55], "accent": [226, 110, 30]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
+    "极简细线平涂": {"palette": {"bg": [251, 248, 242], "ink": [50, 62, 82], "accent": [226, 110, 30]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 0}},
     "极简粗线简笔白板风": {"palette": {"bg": [252, 251, 247], "ink": [28, 32, 38], "accent": [240, 122, 32]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 2, "bold_dilate": 3}},
     "极简商务涂鸦风": {"palette": {"bg": [248, 250, 252], "ink": [24, 40, 72], "accent": [32, 130, 170]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
     "暖米黄素描白板风": {"palette": {"bg": [245, 235, 216], "ink": [58, 48, 38], "accent": [180, 110, 50]}, "ink_mode": "dark_on_light", "line": {"draw_dilate": 1, "bold_dilate": 2}},
@@ -2641,7 +2642,7 @@ def module_style_override(style: str) -> dict[str, Any]:
 
 
 STYLE_RECIPE_EN: dict[str, str] = {
-    "极简细线平涂": "Warm off-white paper background; thin crisp dark blue-black fineliner outlines (about 0.3 mm, slightly hand-wobbled); muted flat colour blocks (burnt orange, dusty blue, sage green, warm sand, soft grey); clean readable shapes and generous whitespace; no thick marker lines, gradients, photorealism or 3D.",
+    "极简细线平涂": "Warm off-white paper background; thin crisp dark slate-blue fineliner outlines (about 0.3 mm, slightly hand-wobbled); bright airy low-saturation flat colour blocks (burnt orange, dusty blue, sage green, warm sand, soft grey); people with light skin, light brown or soft slate hair and light-to-mid tone clothing (no black or dark navy outfits), clean readable facial features; clean shapes and generous whitespace; no heavy marker lines, gradients, photorealism or 3D.",
     "极简粗线简笔白板风": "Warm white clean background; friendly rounded thick black marker outlines; highly simplified people and objects; sparse flat accents in orange and cobalt blue; almost no shadows, texture or fine detail; generous whitespace; like a quick clean whiteboard sketch.",
     "极简商务涂鸦风": "Cool white to very light grey background; precise deep navy geometric outlines; cobalt blue and teal accents; tidy cards, flow arrows, charts and icons; crisp restrained lines and regular spacing; professional business and tech explainer look; no warm paper or loose handwritten strokes.",
     "暖米黄素描白板风": "Warm cream sketchbook paper; realistic graphite pencil lines with soft hatching and varied pencil pressure; desaturated ochre and slate-blue accents; visible paper grain and sketch construction details; tactile editorial sketchbook feel, not bold flat icons.",
@@ -2658,7 +2659,7 @@ STYLE_RECIPE_EN: dict[str, str] = {
 
 
 STYLE_BRIEF_EN: dict[str, str] = {
-    "极简细线平涂": "thin clean dark-blue fineliner outlines on warm off-white paper, muted flat colour blocks (burnt orange, dusty blue, sage green, sand, soft grey), clean minimal shapes, generous whitespace.",
+    "极简细线平涂": "thin clean slate-blue fineliner outlines on warm off-white paper, bright airy flat pastel blocks (burnt orange, dusty blue, sage green, warm sand, soft grey), light generous whitespace; for people use light skin, light brown or soft slate hair, light-to-mid tone clothing (no black or dark navy outfits) and simple clear facial features.",
     "极简粗线简笔白板风": "thick rounded black marker outlines on warm white, highly simplified shapes, sparse flat orange and cobalt accents, no shading, quick whiteboard sketch feel.",
     "极简商务涂鸦风": "precise deep-navy geometric outlines on cool white, cobalt blue and teal accents, tidy flat business-explainer style.",
     "暖米黄素描白板风": "graphite pencil sketch with soft hatching and varied pressure on warm cream paper, muted ochre and slate accents, editorial sketchbook feel.",
@@ -4479,6 +4480,9 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
                 sc["ops"] = []
         mp["color_mode"] = color_mode
         mp["line_detail"] = detail
+        src_style = str(source.get("style") or "")
+        if src_style:
+            mp["style_override"] = module_style_override(src_style)
         atomic_write_json(target_dir / "modules-plan.json", mp)
     now = time.time()
     with LOCK:

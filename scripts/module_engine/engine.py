@@ -232,7 +232,10 @@ def prep_asset(path, width, style, detail="detailed"):
     ink = tuple(style["palette"]["ink"])
     color = np.clip(carr, 0, 255).astype(np.uint8)
     final = color.copy()
-    final[bold] = np.array(ink, dtype=np.uint8)
+    if bold_dilate > 0:
+        # only thicken the outline in the final colour frame when the style asks for a bold ink look;
+        # fine-line styles keep the original thin anti-aliased line weight after colouring.
+        final[bold] = np.array(ink, dtype=np.uint8)
     d = {"key": str(path), "w": tw, "h": th, "trails": trails, "total_len": total_len,
          "bold": bold, "final": final, "fg": fg_s}
     _PROC[key] = d
