@@ -204,14 +204,16 @@ def prep_asset(path, width, style):
     carr = np.asarray(crop).astype(np.float32)
     lum = 0.299 * carr[..., 0] + 0.587 * carr[..., 1] + 0.114 * carr[..., 2]
     if ink_mode == "light_on_dark":
-        marks = (lum > 140) & fg_s
+        marks = (lum > 120) & fg_s
     else:
-        marks = (lum < 110) & fg_s
+        marks = (lum < 150) & fg_s
     # keep only outline-like marks: strip thick dark/bright interiors (solid fills, big shadows)
     # so filled areas stay their original light colour instead of being inked solid black.
     marks_u8 = marks.astype(np.uint8)
     core = cv2.erode(marks_u8, np.ones((5, 5), np.uint8)) > 0
     line_bool = marks & ~core
+    # bridge anti-aliased micro-gaps so the traced skeleton stays one continuous stroke (no dashes)
+    line_bool = dilate(line_bool, 1)
     skel = thin(line_bool)
     if skel.sum() < 50:
         skel = thin(dilate(line_bool, 1))
