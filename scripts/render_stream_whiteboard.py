@@ -230,8 +230,14 @@ class RegionStreamRenderer:
         e = self.cfg.grid_edge
         return (c * e + e // 2, r * e + e // 2)
 
+    def _keep_top(self) -> None:
+        if self.cfg.keep_top_frac > 0:
+            kt = max(1, min(self.out_h, int(round(self.out_h * self.cfg.keep_top_frac))))
+            self.frame_u8[:kt] = self.color_img[:kt]
+
     def _snapshot_with_tip(self, px: int, py: int) -> np.ndarray:
         np.copyto(self.frame_u8, self.drawn, casting="unsafe")
+        self._keep_top()
         snap = self.frame_u8
         if self.tip is not None:
             self.tip.stamp(snap, px, py)
@@ -240,6 +246,7 @@ class RegionStreamRenderer:
     def _snapshot(self) -> np.ndarray:
         """把浮点画布转换到可复用的视频帧缓冲，避免每帧分配新数组。"""
         np.copyto(self.frame_u8, self.drawn, casting="unsafe")
+        self._keep_top()
         return self.frame_u8
 
     # ── 单区域的允许掩码：矩形 - 后续区域 - protectedRegions ──
@@ -934,6 +941,8 @@ def _parse_args(argv=None):
                    help="手绘线条量: light 24条; standard 48条; detailed 96条; full 全部")
     p.add_argument("--keep-raw", action="store_true",
                    help="保留渲染器的 mp4v 中间视频，交给最终音画合成阶段统一转码")
+    p.add_argument("--keep-top-frac", type=float, default=0.0,
+                   help="顶部该比例区域始终显示成片（用于已烘焙进图片的 key_text 标题条）")
     return p.parse_args(argv)
 
 
@@ -950,6 +959,7 @@ def _build_cfg(args) -> sr.Config:
     kw["ink_path_mode"] = args.ink_path
     kw["color_fill"] = args.color_fill
     kw["pause_mode"] = args.pause
+    kw["keep_top_frac"] = max(0.0, min(0.5, float(args.keep_top_frac or 0.0)))
     return sr.Config(**kw)
 
 

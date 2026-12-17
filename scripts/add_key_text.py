@@ -20,7 +20,18 @@ FONT_CANDIDATES = (
 
 
 def clean_key_text(value: str, limit: int = 10) -> str:
-    text = re.sub(r"[\s\r\n]+", "", str(value))
+    raw = str(value or "").strip()
+    if not re.search(r"[\u4e00-\u9fff]", raw):
+        # English / Latin text: keep single spaces, trim edge punctuation, cut at a word boundary
+        text = re.sub(r"\s+", " ", raw)
+        text = re.sub(r"^[\s.,!?;:…·—\-–\"']+|[\s.,!?;:…·—\-–\"']+$", "", text)
+        if len(text) > limit:
+            cut = text[:limit]
+            if " " in cut:
+                cut = cut[:cut.rfind(" ")]
+            text = cut.rstrip(" ,.;:!?—–-")
+        return text
+    text = re.sub(r"[\s\r\n]+", "", raw)
     text = re.sub(r"^[，。！？!?；;：:、·—\-]+|[，。！？!?；;：:、·—\-]+$", "", text)
     return text[:limit]
 
@@ -48,8 +59,11 @@ def add_key_text(image_path: Path, phrases: Sequence[str], output_path: Path | N
     output = output_path or image_path
     image = Image.open(image_path).convert("RGBA")
     width, height = image.size
-    cleaned = [clean_key_text(value) for value in phrases]
-    cleaned = [value or "本幕重点" for value in cleaned]
+    cleaned = [
+        clean_key_text(value, 10 if re.search(r"[\u4e00-\u9fff]", str(value)) else 26)
+        for value in phrases
+    ]
+    cleaned = [value or "KEY POINT" for value in cleaned]
     count = max(1, len(cleaned))
     panel_width = width / count
     dark = _dark_background(image)
@@ -60,10 +74,15 @@ def add_key_text(image_path: Path, phrases: Sequence[str], output_path: Path | N
 
     for index, phrase in enumerate(cleaned):
         max_size = round(height * 0.058)
-        fitted_size = round(panel_width * 0.76 / max(2, len(phrase)))
-        font_size = max(24, min(max_size, fitted_size))
+        font_size = max(24, max_size)
+        stroke = max(1, font_size // 24)
         font = _font(font_size)
-        box = draw.textbbox((0, 0), phrase, font=font, stroke_width=max(1, font_size // 24))
+        box = draw.textbbox((0, 0), phrase, font=font, stroke_width=stroke)
+        while font_size > 24 and (box[2] - box[0]) > panel_width * 0.86:
+            font_size -= 2
+            stroke = max(1, font_size // 24)
+            font = _font(font_size)
+            box = draw.textbbox((0, 0), phrase, font=font, stroke_width=stroke)
         text_width = box[2] - box[0]
         text_height = box[3] - box[1]
         center_x = panel_width * (index + 0.5)

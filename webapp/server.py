@@ -1190,7 +1190,32 @@ def provider_models(config: dict[str, Any], timeout: float = 30) -> set[str]:
 
 def script_units(copy: str) -> list[str]:
     """Use the writer's sentence and paragraph boundaries as semantic units."""
-    return [x.strip() for x in re.findall(r"[^。！？!?；;\n]+[。！？!?；;]?", copy) if x.strip()]
+    text = str(copy or "")
+    if copy_language(text) == "en":
+        # English: split on sentence-final . ! ? preceded by a normal word / closing quote,
+        # protecting decimals and common abbreviations first.
+        protected = re.sub(r"(?i)\b(u\.s|u\.k|e\.u|mr|mrs|ms|dr|prof|st|vs|etc|inc|ltd|co|corp|no)\.", lambda m: m.group(0).replace(".", "\u2024"), text)
+        protected = re.sub(r"(\d)\.(\d)", "\\1\u2024\\2", protected)
+        units: list[str] = []
+        for para in protected.split("\n"):
+            for sentence in re.split(r"(?<=[.!?])\s+", para.strip()):
+                sentence = sentence.replace("\u2024", ".").strip()
+                if sentence:
+                    units.append(sentence)
+        if units:
+            return units
+    return [x.strip() for x in re.findall(r"[^。！？!?；;\n]+[。！？!?；;]?", text) if x.strip()]
+
+
+def copy_language(text: str) -> str:
+    """Return 'en' for Latin-script scripts and 'zh' when CJK characters dominate."""
+    raw = str(text or "")
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", raw))
+    letters = sum(1 for ch in raw if ch.isalpha())
+    other_letters = max(0, letters - cjk)
+    if other_letters > 0 and cjk <= max(2, other_letters * 0.05):
+        return "en"
+    return "zh"
 
 
 def normalized_semantic_text(value: str) -> str:
@@ -1326,9 +1351,9 @@ def normalize_standard_scene_count(candidate: list[dict[str, Any]], expected_cou
     return normalized
 
 
-def scene_limit_for_duration(duration: float) -> int:
-    """Duration is a ceiling only: never exceed eight scenes per minute."""
-    return max(1, int(max(0.0, duration) * 8 / 60))
+def scene_limit_for_duration(duration: float, is_english: bool = False) -> int:
+    """Duration is a ceiling only: never exceed eight scenes per minute (12 for English)."""
+    return max(1, int(max(0.0, duration) * (12 if is_english else 8) / 60))
 
 
 def numbered_section_topics(copy: str) -> list[str]:
@@ -1523,7 +1548,8 @@ def make_plan(
     phrase_items = phrase_timeline.get("phrases") if infographic and isinstance(phrase_timeline, dict) else None
     if infographic and (not isinstance(phrase_items, list) or not phrase_items):
         raise RuntimeError("动态 PPT 必须先完成短语与真实旁白时间对齐")
-    requested_count = min(len(phrase_items) if isinstance(phrase_items, list) else len(source_units), scene_limit_for_duration(duration))
+    requested_count = min(len(phrase_items) if isinstance(phrase_items, list) else len(source_units),
+                          scene_limit_for_duration(duration, copy_language(copy) == "en"))
     segments = split_script(copy, requested_count)
     scene_count = len(segments)
     fixed_segments = "\n".join(f"第{i + 1}幕原文：{text}" for i, text in enumerate(segments))
@@ -1582,7 +1608,29 @@ def make_plan(
 完整短语时间表：
 {numbered_phrases}"""
     else:
-        prompt = f"""你是中文白板动画分镜导演。下面已经把文案固定拆成 {scene_count} 幕。
+        if copy_language(copy) == "en":
+            en_character_rule = (
+                f"Characters: {character_context}. Use only these characters and keep each appearance consistent."
+                if character_context else
+                "Characters must come from the narration itself. If the narration names no character and a person is needed, "
+                "use one consistent generic Western analyst/explainer (ordinary business-casual clothes) in every scene; "
+                "never change age, hair or outfit between scenes."
+            )
+            prompt = f"""You are the storyboard director for an English whiteboard explainer video. The narration below has already been split into {scene_count} scenes.
+Total narration length is about {duration:.1f} seconds. Visual style: {style}.
+For each scene output ONLY the JSON fields title, key_text, concept, elements. Do not rewrite the narration text.
+- title: a short English title (2-6 words).
+- key_text: a short English on-screen keyword phrase (2-5 words, max 26 characters, no punctuation) that accurately summarizes this scene.
+- concept: 1-2 English sentences describing the single concrete visual event of this scene.
+- elements: exactly 3 concrete, drawable English phrases in narrative order; each must include a subject and an action or object; no abstract words.
+{en_character_rule}
+{paper_rule}
+Each scene shows one clear event. Do not add childhood, travel, flowers, landscapes or pets that are not in the narration.
+Return only a JSON array, no explanation.
+Fixed scenes:
+{fixed_segments}"""
+        else:
+            prompt = f"""你是中文白板动画分镜导演。下面已经把文案固定拆成 {scene_count} 幕。
 总口播时长约 {duration:.1f} 秒。风格：{style}。
 严格按幕输出 title、key_text、concept、elements，不要输出或改写原文。
 key_text 是给观众看的中文重点短语，必须准确概括本幕原文，只写 4～10 个汉字，不加标点，不得编造原文没有的观点。
@@ -1629,8 +1677,9 @@ elements 必须是恰好 3 个具体可画的中文短语，按叙事顺序排�
             scene["key_text"] = clean_key_text(str(scene.get("key_text") or scene.get("page_title") or "本页重点"), 16)
         else:
             scene["text"] = segments[i]
-            key_text = clean_key_text(str(scene.get("key_text") or scene.get("title") or segments[i]), 10)
-            scene["key_text"] = key_text or clean_key_text(segments[i], 10) or "本幕重点"
+            k_lim = 26 if copy_language(copy) == "en" else 10
+            key_text = clean_key_text(str(scene.get("key_text") or scene.get("title") or segments[i]), k_lim)
+            scene["key_text"] = key_text or clean_key_text(segments[i], k_lim) or ("KEY POINT" if k_lim > 10 else "本幕重点")
     if not infographic:
         fit_scene_durations(scenes, duration)
     for scene in scenes:
@@ -1647,33 +1696,56 @@ def build_image_prompt(scene: dict[str, Any], style: str, aspect_ratio: str = DE
     labels = scene.get("elements") or [scene.get("title", "场景主体")]
     count = len(labels)
     lanes = "；".join(f"第{i + 1}区：{label}" for i, label in enumerate(labels))
-    character_instruction = (
-        "原文指定的人物或动物身份优先；没有指定身份且确实需要通用讲解角色时，才使用戴细圆框眼镜的圆头极简线人。暖黄边牧仅在语义合适时陪伴，不强制出现。"
-        if style == OIL_VISUAL_STYLE else
-        "同一主角固定为：中国青年男性，短黑发，朴素深色上衣，普通人形象；不要改变年龄与外貌。"
-    )
-    return f"""生成一张用于中文口播的 {aspect_ratio_label(aspect_ratio)} 白板动画分镜原画。
+    en_prompt = copy_language(" ".join([str(scene.get("text", "")), str(scene.get("concept", "")),
+                                       " ".join(str(x) for x in labels)])) == "en"
+    if en_prompt:
+        character_instruction = (
+            "Characters must come from the narration itself; if the narration names no character and a person is needed, "
+            "use one consistent generic Western analyst/explainer (ordinary dark casual top); keep age, hair and outfit identical across panels."
+        )
+        audience = "英文"
+        text_ban = ("禁止任何文字、字母、数字、Logo、水印、边框、对话框和装饰性填充；"
+                    "画面内不得出现任何中文字符、中文招牌、中文标识或汉字装饰。"
+                    "画面顶部约 14% 保持空白，绝对不要在顶部画标题、大字、横幅或下划线（标题由后期叠加）。"
+                    "画面底部保留约 16% 空白作为字幕安全区。")
+    else:
+        character_instruction = (
+            "原文指定的人物或动物身份优先；没有指定身份且确实需要通用讲解角色时，才使用戴细圆框眼镜的圆头极简线人。暖黄边牧仅在语义合适时陪伴，不强制出现。"
+            if style == OIL_VISUAL_STYLE else
+            "同一主角固定为：中国青年男性，短黑发，朴素深色上衣，普通人形象；不要改变年龄与外貌。"
+        )
+        audience = "中文"
+        text_ban = "禁止任何文字、字母、数字、Logo、水印、边框、对话框和装饰性填充。画面底部保留约 16% 空白作为字幕安全区。"
+    title_line = "" if en_prompt else f"本幕标题：{scene.get('title', '')}\n"
+    anchor_line = ("主体整体垂直居中并略微靠上，主要人物和物体中心位于画面高度 46%～54%，顶部不得出现除预留标题区外的其他大面积无意义空白。"
+                   if en_prompt else
+                   "主体整体垂直居中并略微靠上，主要人物和物体中心位于画面高度 42%～48%，顶部不得出现大面积无意义空白。")
+    return f"""生成一张用于{audience}口播的 {aspect_ratio_label(aspect_ratio)} 白板动画分镜原画。
 风格名称：{style}。
 视觉配方：{style_recipe(style)}
 必须严格执行这套视觉配方，不得自动改回其他白板风格；人物、物体和配色都要让所选风格一眼可辨。
-本幕标题：{scene.get('title', '')}
-本幕叙事：{scene.get('concept', '')}
+{title_line}本幕叙事：{scene.get('concept', '')}
 本幕原文：{scene.get('text', '')}
 必须严格表现本幕叙事，不得生成童年成长、旅行、花鸟、山水、宠物等无关意象。
 {character_instruction}
 构图必须从左到右平均分成 {count} 个互不重叠的独立小场景，每区主体居中，区间有明显留白：{lanes}。
 必须把上述每个元素都画出来，顺序不得改变；任何人物或物体不得跨越相邻区域。
-主体整体垂直居中并略微靠上，主要人物和物体中心位于画面高度 42%～48%，顶部不得出现大面积无意义空白。
-禁止任何文字、字母、数字、Logo、水印、边框、对话框和装饰性填充。画面底部保留约 16% 空白作为字幕安全区。"""
+{anchor_line}
+{text_ban}"""
 
 
 def build_board_prompt(scenes: list[dict[str, Any]], style: str, reference_instruction: str = "", use_character_references: bool = False, infographic: bool = False, aspect_ratio: str = DEFAULT_ASPECT_RATIO) -> str:
     aspect_ratio = aspect_ratio_label(aspect_ratio)
+    en_board = copy_language(" ".join(str(s.get("text", "")) + " " + str(s.get("concept", "")) for s in scenes)) == "en"
+    audience_board = "英文" if en_board else "中文"
+    no_cjk_rule = "；画面内不得出现任何中文字符、中文招牌、中文标识或汉字装饰" if en_board else ""
+    infographic_ban = ("禁止任何文字、字母、数字、Logo、水印、边框、字幕和 UI" + no_cjk_rule +
+                       "；只有原文确实需要人物时才画人物。")
     if infographic:
         scene = scenes[0]
         elements = "、".join(scene.get("illustration_elements") or scene.get("nodes") or [])
         reference_block = f"视觉参考使用规则：{reference_instruction}\n" if reference_instruction else ""
-        return f"""生成一张 {aspect_ratio} 中文知识解说视频的独立插画素材。
+        return f"""生成一张 {aspect_ratio} {audience_board}知识解说视频的独立插画素材。
 所选画面风格：{style}。视觉配方：{style_recipe(style)}
 {reference_block}必须让画面在 3 秒内认出主体、10 秒内看懂观点证据；不是装饰性配图。
 画面只画以下具象内容：{elements}。对应观点：{scene.get('concept', '')}。
@@ -1681,7 +1753,7 @@ PPT 已确定的视觉策略：{scene.get('visual_strategy', '左侧文字，右
 插图槽位类型：{scene.get('layout_type', 'focus')} / {scene.get('composition', 'split-right')}。主体比例应适应该槽位；横向通栏可画并列主体，中心舞台突出单一隐喻，分栏槽位保持竖向紧凑。
 插画必须是独立、自然融入背景的视觉证据，不画圆角卡片、照片框、界面面板；不要强制添加讲解者或青年男性。
 这张图只填入 Remotion PPT 已经确定的插图区域，不负责表达页面结构。禁止箭头、连接线、流程线、项目符号和图表关系。
-画面四周保留充足留白，主体不要贴边。禁止任何文字、字母、数字、Logo、水印、边框、字幕和 UI；只有原文确实需要人物时才画人物。"""
+画面四周保留充足留白，主体不要贴边。{infographic_ban}"""
     panels: list[str] = []
     for i, scene in enumerate(scenes, 1):
         elements = "、".join(scene.get("elements") or [])
@@ -1701,6 +1773,9 @@ PPT 已确定的视觉策略：{scene.get('visual_strategy', '左侧文字，右
     character_instruction = (
         "只使用人物参考组中定义的角色；人物出现时必须保持对应参考图的脸型、发型、年龄、服装和标志性特征一致。"
         if use_character_references else
+        ("Characters must come from the narration; if none is specified and a person is needed, use one consistent generic Western analyst/explainer in ordinary dark casual clothes; keep age, hair and outfit identical across all panels."
+         + " 主角必须严格来自原文；同一角色在所有分镜中保持一致。")
+        if en_board else
         "原文指定的人物或动物身份优先；未指定身份且确实需要通用角色时才使用戴细圆框眼镜的圆头极简线人，暖黄边牧仅在语义合适时作为陪伴角色。"
         if style == OIL_VISUAL_STYLE else
         "主角必须严格来自原文；动物、人物身份与年龄不得被替换，同一角色在所有分镜中保持一致。"
@@ -1708,7 +1783,7 @@ PPT 已确定的视觉策略：{scene.get('visual_strategy', '左侧文字，右
         "同一主角固定为：中国青年男性，短黑发，朴素深色上衣，普通人形象；所有分镜中的年龄与外貌保持一致。"
     )
     reference_block = f"参考图说明：\n{reference_instruction}\n" if reference_instruction else ""
-    return f"""{reference_block}生成一张用于中文口播的 {aspect_ratio} 白板动画原画，一张图承载 {len(scenes)} 个连续分镜。
+    return f"""{reference_block}生成一张用于{audience_board}口播的 {aspect_ratio} 白板动画原画，一张图承载 {len(scenes)} 个连续分镜。
 风格名称：{style}。
 {style_instruction}
 {character_instruction}
@@ -1716,7 +1791,7 @@ PPT 已确定的视觉策略：{scene.get('visual_strategy', '左侧文字，右
 {panel_text}
 严格表现上述事件，不得生成原文没有的童年成长、旅行、花鸟、山水、宠物或装饰性意象。
 所有区域的主体垂直居中并略微靠上，主要人物和物体中心位于画面高度 42%～48%，顶部不得出现大面积无意义空白。
-禁止任何文字、字母、数字、Logo、水印、边框和对话框。画面底部保留约 16% 空白作为字幕安全区。"""
+禁止任何文字、字母、数字、Logo、水印、边框和对话框{no_cjk_rule}。画面底部保留约 16% 空白作为字幕安全区。"""
 
 
 def _generate_image_via_codex_bridge(prompt: str, target: Path, reference_images: list[Path] | None,
@@ -2111,27 +2186,55 @@ def write_board_annotation(scenes: list[dict[str, Any]], image: Path, target: Pa
 
     with Image.open(image) as im:
         width, height = im.size
-    count = len(scenes)
     margin_x = max(10, width // 100)
-    band = (width - margin_x * 2) / count
-    offset = 0
     elements = []
-    for i, scene in enumerate(scenes):
-        x = round(margin_x + i * band)
-        x2 = round(margin_x + (i + 1) * band)
+    offset = 0
+    if len(scenes) == 1:
+        # Single-scene board: build_image_prompt lays the elements out as equal vertical
+        # columns, so reveal one region per element in narrative order. Each column is
+        # inked then coloured before the next one starts (no whole-page ink-then-colour).
+        scene = scenes[0]
+        labels = [str(x) for x in (scene.get("elements") or []) if str(x).strip()]
+        count = max(1, len(labels))
+        band = (width - margin_x * 2) / count
         duration = int(scene["duration_ms"])
-        elements.append({
-            "id": f"panel-{i + 1}", "label": scene.get("title", f"分镜{i + 1}"),
-            "sequence": i + 1, "narrativeRole": scene.get("concept", "按原文叙事"),
-            "subtitle": scene.get("text", ""), "type": "scene",
-            "region": {"x": x, "y": round(height * 0.02), "width": x2 - x, "height": round(height * 0.80)},
-            "reveal": {"direction": "left_to_right", "startMs": offset, "durationMs": duration, "maskPaddingPx": 14, "protectedRegions": []},
-            "handPath": {"start": [x + 5, height // 2], "end": [x2 - 5, height // 2], "easing": "easeInOut"},
-        })
-        offset += duration
+        slice_ms = duration / count
+        for i in range(count):
+            x = round(margin_x + i * band)
+            x2 = round(margin_x + (i + 1) * band)
+            start_ms = round(i * slice_ms)
+            end_ms = round((i + 1) * slice_ms)
+            elements.append({
+                "id": f"panel-{i + 1}", "label": labels[i] if labels else scene.get("title", "分镜1"),
+                "sequence": i + 1, "narrativeRole": scene.get("concept", "按原文叙事"),
+                "subtitle": scene.get("text", ""), "type": "scene",
+                "region": {"x": x, "y": round(height * 0.02), "width": x2 - x, "height": round(height * 0.80)},
+                "reveal": {"direction": "left_to_right", "startMs": start_ms, "durationMs": max(1, end_ms - start_ms),
+                           "maskPaddingPx": 14, "protectedRegions": []},
+                "handPath": {"start": [x + 5, height // 2], "end": [x2 - 5, height // 2], "easing": "easeInOut"},
+            })
+        offset = duration
+        story_basis = " / ".join(labels) or str(scene.get("title", ""))
+    else:
+        count = len(scenes)
+        band = (width - margin_x * 2) / count
+        for i, scene in enumerate(scenes):
+            x = round(margin_x + i * band)
+            x2 = round(margin_x + (i + 1) * band)
+            duration = int(scene["duration_ms"])
+            elements.append({
+                "id": f"panel-{i + 1}", "label": scene.get("title", f"分镜{i + 1}"),
+                "sequence": i + 1, "narrativeRole": scene.get("concept", "按原文叙事"),
+                "subtitle": scene.get("text", ""), "type": "scene",
+                "region": {"x": x, "y": round(height * 0.02), "width": x2 - x, "height": round(height * 0.80)},
+                "reveal": {"direction": "left_to_right", "startMs": offset, "durationMs": duration, "maskPaddingPx": 14, "protectedRegions": []},
+                "handPath": {"start": [x + 5, height // 2], "end": [x2 - 5, height // 2], "easing": "easeInOut"},
+            })
+            offset += duration
+        story_basis = " / ".join(str(s.get("title", "")) for s in scenes)
     data = {
         "sceneId": f"board-{index:02d}", "canvas": {"width": width, "height": height},
-        "storyBasis": " / ".join(str(s.get("title", "")) for s in scenes),
+        "storyBasis": story_basis,
         "sceneDurationMs": offset, "elements": elements,
     }
     target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2171,6 +2274,25 @@ def make_branded_hand(text: str, target: Path) -> Path:
 
 
 def _subtitle_chunks(text: str, max_chars: int = 22) -> list[str]:
+    if copy_language(text) == "en":
+        # English: split on sentence boundaries, then wrap long sentences at word boundaries.
+        limit = max(28, max_chars * 2)
+        chunks: list[str] = []
+        for sentence in [x.strip() for x in re.split(r"(?<=[.!?])\s+", str(text).strip()) if x.strip()]:
+            if len(sentence) <= limit:
+                chunks.append(sentence)
+                continue
+            line = ""
+            for word in sentence.split():
+                candidate = f"{line} {word}".strip()
+                if len(candidate) > limit and line:
+                    chunks.append(line)
+                    line = word
+                else:
+                    line = candidate
+            if line:
+                chunks.append(line)
+        return chunks or [text]
     sentences = [x.strip() for x in re.findall(r"[^。！？!?；;，,]+[。！？!?；;，,]?", text) if x.strip()]
     chunks: list[str] = []
     for sentence in sentences:
@@ -2602,7 +2724,7 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
             fit_image_to_aspect(image, aspect_ratio)
             update_job(job_id, checkpoint="images", completed_boards=i)
         queue_for_stage(job_id, "render", "准备本地渲染", 78)
-        start_render_task(render_generated_job, job_id, scenes, boards, pen_text, include_subtitles, stroke_detail, duration)
+        start_render_task(render_generated_job, job_id, scenes, boards, pen_text, include_subtitles, stroke_detail, duration, include_key_text and not infographic)
     except Exception as exc:
         current_phase = str(JOBS.get(job_id, {}).get("current_phase") or "")
         stage = {
@@ -2614,7 +2736,7 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
         fail_job(job_id, stage, exc)
 
 
-def render_generated_job(job_id: str, scenes: list[dict[str, Any]], boards: list[list[dict[str, Any]]], pen_text: str, include_subtitles: bool, stroke_detail: str, duration: float) -> None:
+def render_generated_job(job_id: str, scenes: list[dict[str, Any]], boards: list[list[dict[str, Any]]], pen_text: str, include_subtitles: bool, stroke_detail: str, duration: float, key_text_baked: bool = False) -> None:
     job_dir = JOBS_DIR / job_id
     try:
         infographic = is_infographic_job(job_id)
@@ -2682,7 +2804,10 @@ def render_generated_job(job_id: str, scenes: list[dict[str, Any]], boards: list
                         partial_video = job_dir / f"{stem}.partial.mp4"
                         partial_video.unlink(missing_ok=True)
                         write_board_annotation(board, image, annotation, i)
-                        run([str(PYTHON), str(ROOT / "scripts" / "render_stream_whiteboard.py"), str(image), str(annotation), str(partial_video), str(hand_asset), "--ink-path", "skeleton", "--stroke-detail", stroke_detail, "--color-fill", "paint", "--keep-raw"], job_id=job_id)
+                        cmd = [str(PYTHON), str(ROOT / "scripts" / "render_stream_whiteboard.py"), str(image), str(annotation), str(partial_video), str(hand_asset), "--ink-path", "skeleton", "--stroke-detail", stroke_detail, "--color-fill", "paint", "--keep-raw"]
+                        if key_text_baked and len(board) == 1:
+                            cmd += ["--keep-top-frac", "0.14"]
+                        run(cmd, job_id=job_id)
                         if not valid_media_file(partial_video):
                             raise RuntimeError(f"第 {i} 段手绘视频无效")
                         partial_video.replace(video)
@@ -2765,7 +2890,10 @@ def rerender_job(job_id: str, scenes_per_image: int, pen_text: str, include_key_
                 video.unlink(missing_ok=True)
                 partial_video = job_dir / f"{stem}.partial.mp4"
                 partial_video.unlink(missing_ok=True)
-                run([str(PYTHON), str(ROOT / "scripts" / "render_stream_whiteboard.py"), str(image), str(annotation), str(partial_video), str(hand_asset), "--ink-path", "skeleton", "--stroke-detail", stroke_detail, "--color-fill", "paint", "--keep-raw"], job_id=job_id)
+                cmd = [str(PYTHON), str(ROOT / "scripts" / "render_stream_whiteboard.py"), str(image), str(annotation), str(partial_video), str(hand_asset), "--ink-path", "skeleton", "--stroke-detail", stroke_detail, "--color-fill", "paint", "--keep-raw"]
+                if include_key_text and len(board) == 1:
+                    cmd += ["--keep-top-frac", "0.14"]
+                run(cmd, job_id=job_id)
                 if not valid_media_file(partial_video):
                     raise RuntimeError(f"第 {i} 段重新渲染视频无效")
                 partial_video.replace(video)

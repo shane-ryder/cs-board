@@ -97,6 +97,7 @@ class Config:
     ink_path_mode: str = "grid"
     skeleton_min_points: int = 24       # 过滤纹理和短小杂线，只让手跟随主要轮廓
     skeleton_resample_spacing: float = 5.0  # 降低笔尖抖动与无意义微移动
+    keep_top_frac: float = 0.0          # >0: 顶部该比例区域始终显示成片（用于预烘焙的 key_text 标题条）
 
 
 # ──────────────────────────────────────────────────────────────
