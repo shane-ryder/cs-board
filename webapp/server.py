@@ -2596,39 +2596,54 @@ def render_generated_job(job_id: str, scenes: list[dict[str, Any]], boards: list
                 partial_silent.replace(silent)
             update_job(job_id, checkpoint="render", completed_videos=len(scenes), render_engine="remotion-semantic-v1")
         else:
-            hand_asset = make_branded_hand(pen_text, job_dir / "hand-branded.png")
-            videos: list[Path] = []
-            for i, board in enumerate(boards, 1):
-                progress = 78 + int((i - 1) / len(boards) * 12)
-                begin_phase(job_id, "drawing", "手绘渲染", f"正在绘制第 {i}/{len(boards)} 张分镜图", progress)
-                stem = f"board-{i:02d}"
-                image = job_dir / f"{stem}.png"
-                annotation = job_dir / f"{stem}.annotation.json"
-                video = job_dir / f"{stem}.mp4"
-                if valid_image_file(image):
-                    fit_image_to_aspect(image, aspect_ratio)
-                expected_ms = sum(int(scene["duration_ms"]) for scene in board)
-                if not valid_timed_video(video, expected_ms):
-                    video.unlink(missing_ok=True)
-                    partial_video = job_dir / f"{stem}.partial.mp4"
-                    partial_video.unlink(missing_ok=True)
-                    write_board_annotation(board, image, annotation, i)
-                    run([str(PYTHON), str(ROOT / "scripts" / "render_stream_whiteboard.py"), str(image), str(annotation), str(partial_video), str(hand_asset), "--ink-path", "skeleton", "--stroke-detail", stroke_detail, "--color-fill", "paint", "--keep-raw"], job_id=job_id)
-                    if not valid_media_file(partial_video):
-                        raise RuntimeError(f"第 {i} 段手绘视频无效")
-                    partial_video.replace(video)
-                videos.append(video)
-                update_job(job_id, checkpoint="render", completed_videos=i)
-
-            silent = job_dir / "silent.mp4"
             final = job_dir / "final.mp4"
-            if not valid_media_file(silent):
-                partial_silent = job_dir / "silent.partial.mp4"
-                partial_silent.unlink(missing_ok=True)
-                run([str(PYTHON), str(ROOT / "scripts" / "merge_scenes.py"), "--inputs", *map(str, videos), "--output", str(partial_silent)], job_id=job_id)
-                if not valid_media_file(partial_silent):
-                    raise RuntimeError("合并后的无声视频无效")
-                partial_silent.replace(silent)
+            modules_plan = job_dir / "modules-plan.json"
+            if modules_plan.exists():
+                begin_phase(job_id, "drawing", "模块手绘渲染", "正在按叙事模块逐笔渲染", 80)
+                silent = job_dir / "silent.mp4"
+                if not valid_timed_video(silent, duration_ms):
+                    partial_silent = job_dir / "silent.modules.partial.mp4"
+                    partial_silent.unlink(missing_ok=True)
+                    run([str(PYTHON), str(ROOT / "scripts" / "render_modules_whiteboard.py"),
+                         str(job_dir), str(modules_plan), str(partial_silent)], job_id=job_id)
+                    if not valid_media_file(partial_silent):
+                        raise RuntimeError("模块手绘视频无效")
+                    partial_silent.replace(silent)
+                update_job(job_id, checkpoint="render", completed_videos=len(scenes), render_engine="modules-v1")
+            else:
+                hand_asset = make_branded_hand(pen_text, job_dir / "hand-branded.png")
+                videos: list[Path] = []
+                for i, board in enumerate(boards, 1):
+                    progress = 78 + int((i - 1) / len(boards) * 12)
+                    begin_phase(job_id, "drawing", "手绘渲染", f"正在绘制第 {i}/{len(boards)} 张分镜图", progress)
+                    stem = f"board-{i:02d}"
+                    image = job_dir / f"{stem}.png"
+                    annotation = job_dir / f"{stem}.annotation.json"
+                    video = job_dir / f"{stem}.mp4"
+                    if valid_image_file(image):
+                        fit_image_to_aspect(image, aspect_ratio)
+                    expected_ms = sum(int(scene["duration_ms"]) for scene in board)
+                    if not valid_timed_video(video, expected_ms):
+                        video.unlink(missing_ok=True)
+                        partial_video = job_dir / f"{stem}.partial.mp4"
+                        partial_video.unlink(missing_ok=True)
+                        write_board_annotation(board, image, annotation, i)
+                        run([str(PYTHON), str(ROOT / "scripts" / "render_stream_whiteboard.py"), str(image), str(annotation), str(partial_video), str(hand_asset), "--ink-path", "skeleton", "--stroke-detail", stroke_detail, "--color-fill", "paint", "--keep-raw"], job_id=job_id)
+                        if not valid_media_file(partial_video):
+                            raise RuntimeError(f"第 {i} 段手绘视频无效")
+                        partial_video.replace(video)
+                    videos.append(video)
+                    update_job(job_id, checkpoint="render", completed_videos=i)
+
+                silent = job_dir / "silent.mp4"
+                final = job_dir / "final.mp4"
+                if not valid_media_file(silent):
+                    partial_silent = job_dir / "silent.partial.mp4"
+                    partial_silent.unlink(missing_ok=True)
+                    run([str(PYTHON), str(ROOT / "scripts" / "merge_scenes.py"), "--inputs", *map(str, videos), "--output", str(partial_silent)], job_id=job_id)
+                    if not valid_media_file(partial_silent):
+                        raise RuntimeError("合并后的无声视频无效")
+                    partial_silent.replace(silent)
 
         begin_phase(job_id, "compositing", "音画合成", "正在合成声音和画面", 92)
         if not valid_media_file(final):

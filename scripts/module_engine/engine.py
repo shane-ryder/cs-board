@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""Core engine: asset prep (skeleton strokes + bold ink + colour), scene rendering, ffmpeg export."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import subprocess
+import time
+import wave
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+DEFAULT_FONT_BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+DEFAULT_FONT_REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+
+
+class FontBook:
+    def __init__(self, bold_path=DEFAULT_FONT_BOLD, reg_path=DEFAULT_FONT_REG, index=2):
+        self.paths = {True: bold_path, False: reg_path}
+        self.index = index
+        self._cache = {}
+
+    def get(self, size, bold=True):
+        key = (size, bold)
+        if key not in self._cache:
+            self._cache[key] = ImageFont.truetype(self.paths[bool(bold)], size, index=self.index)
+        return self._cache[key]
+
+
+# ---------------------------------------------------------------- morphology / skeleton
+def dilate(mask, iters=1):
+    m = mask
+    for _ in range(iters):
+        P = np.pad(m, 1)
+        m = (P[:-2, 1:-1] | P[:-2, 2:] | P[1:-1, 2:] | P[2:, 2:] | P[2:, 1:-1] |
+             P[2:, :-2] | P[1:-1, :-2] | P[:-2, :-2] | m)
+    return m
+
+
+def thin(mask, max_iters=30):
+    img = mask.astype(np.uint8).copy()
+    changed = True
+    it = 0
+    while changed and it < max_iters:
+        changed = False
+        it += 1
+        for step in (0, 1):
+            P = np.pad(img, 1)
+            p2, p3, p4 = P[:-2, 1:-1], P[:-2, 2:], P[1:-1, 2:]
+            p5, p6, p7 = P[2:, 2:], P[2:, 1:-1], P[2:, :-2]
+            p8, p9 = P[1:-1, :-2], P[:-2, :-2]
+            B = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9
+            seq = [p2, p3, p4, p5, p6, p7, p8, p9, p2]
+            A = sum(((seq[k] == 0) & (seq[k + 1] == 1)).astype(np.uint8) for k in range(8))
+            if step == 0:
+                cond = (img == 1) & (B >= 2) & (B <= 6) & (A == 1) & (p2 * p4 * p6 == 0) & (p4 * p6 * p8 == 0)
+            else:
+                cond = (img == 1) & (B >= 2) & (B <= 6) & (A == 1) & (p2 * p4 * p8 == 0) & (p2 * p6 * p8 == 0)
+            if cond.any():
+                img[cond] = 0
+                changed = True
+    return img.astype(bool)
+
+
+def trace_trails(skel):
+    """Skeleton pixels → ordered list of trails (list of (y,x)); greedy nearest-endpoint ordering."""
+    ys, xs = np.nonzero(skel)
+    pts = set(zip(ys.tolist(), xs.tolist()))
+
+    def nbrs(p):
+        y, x = p
+        out = []
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                q = (y + dy, x + dx)
+                if q in pts:
+                    out.append(q)
+        return out
+
+    deg = {p: len(nbrs(p)) for p in pts}
+    visited = set()
+    trails = []
+
+    def walk(start):
+        tr = [start]
+        cur = start
+        while True:
+            cand = [q for q in nbrs(cur) if frozenset((cur, q)) not in visited]
+            if not cand:
+                break
+            if len(cand) > 1 and len(tr) >= 2:
+                py, px = tr[-2]
+                dy, dx = cur[0] - py, cur[1] - px
+                cand.sort(key=lambda q: -((q[0] - cur[0]) * dy + (q[1] - cur[1]) * dx))
+            nxt = cand[0]
+            visited.add(frozenset((cur, nxt)))
+            tr.append(nxt)
+            cur = nxt
+        return tr
+
+    eps = sorted([p for p in pts if deg[p] == 1], key=lambda p: (p[0], p[1]))
+    for p in eps:
+        if any(frozenset((p, q)) not in visited for q in nbrs(p)):
+            t = walk(p)
+            if len(t) > 3:
+                trails.append(t)
+    rest = sorted(pts, key=lambda p: (p[0], p[1]))
+    for p in rest:
+        if any(frozenset((p, q)) not in visited for q in nbrs(p)):
+            t = walk(p)
+            if len(t) > 3:
+                trails.append(t)
+    ordered = []
+    remaining = trails[:]
+    cur = (0, 0)
+    while remaining:
+        bi, bd, rev = 0, 1e18, False
+        for i, tr in enumerate(remaining):
+            d0 = (tr[0][0] - cur[0]) ** 2 + (tr[0][1] - cur[1]) ** 2
+            d1 = (tr[-1][0] - cur[0]) ** 2 + (tr[-1][1] - cur[1]) ** 2
+            if d0 < bd:
+                bi, bd, rev = i, d0, False
+            if d1 < bd:
+                bi, bd, rev = i, d1, True
+        tr = remaining.pop(bi)
+        if rev:
+            tr = tr[::-1]
+        ordered.append(tr)
+        cur = tr[-1]
+    segs = []
+    for tr in ordered:
+        p = np.array(tr, dtype=np.float32)
+        d = np.sqrt((np.diff(p, axis=0) ** 2).sum(axis=1))
+        cum = np.concatenate([[0.0], np.cumsum(d)])
+        segs.append({"p": p, "cum": cum, "len": float(cum[-1])})
+    return segs
+
+
+# ---------------------------------------------------------------- asset prep
+_PROC = {}
+
+
+def prep_asset(path, width, style):
+    """Load one illustration → cropped/scaled colour crop, bold ink mask, stroke trails, final colour frame."""
+    key = (str(path), int(width), int(style["line"].get("bold_dilate", 2)),
+           tuple(style["palette"]["ink"]))
+    if key in _PROC:
+        return _PROC[key]
+    im = Image.open(path).convert("RGB")
+    a = np.asarray(im).astype(np.float32)
+    bg = np.median(np.concatenate([a[:30, :30].reshape(-1, 3), a[:30, -30:].reshape(-1, 3),
+                                   a[-30:, :30].reshape(-1, 3), a[-30:, -30:].reshape(-1, 3)]), axis=0)
+    fg = np.sqrt(((a - bg) ** 2).sum(axis=2)) > 40
+    ys, xs = np.where(fg)
+    x0, x1 = max(0, xs.min() - 4), min(im.width - 1, xs.max() + 4)
+    y0, y1 = max(0, ys.min() - 4), min(im.height - 1, ys.max() + 4)
+    crop = im.crop((x0, y0, x1 + 1, y1 + 1))
+    cw, ch = crop.size
+    tw = int(width)
+    th = int(round(tw * ch / cw))
+    crop = crop.resize((tw, th), Image.LANCZOS)
+    carr = np.asarray(crop).astype(np.float32)
+    lum = 0.299 * carr[..., 0] + 0.587 * carr[..., 1] + 0.114 * carr[..., 2]
+    cbg = np.median(np.concatenate([carr[:6, :6].reshape(-1, 3), carr[-6:, -6:].reshape(-1, 3)]), axis=0)
+    cmask = np.sqrt(((carr - cbg) ** 2).sum(axis=2)) > 40
+    line_bool = (lum < 110) & cmask
+    skel = thin(line_bool)
+    if skel.sum() < 50:
+        skel = thin(dilate(line_bool, 1))
+    trails = trace_trails(skel)
+    total_len = sum(s["len"] for s in trails)
+    bold = dilate(line_bool, int(style["line"].get("bold_dilate", 2)))
+    ink = tuple(style["palette"]["ink"])
+    color = np.clip(carr, 0, 255).astype(np.uint8)
+    final = color.copy()
+    final[bold] = np.array(ink, dtype=np.uint8)
+    d = {"key": str(path), "w": tw, "h": th, "trails": trails, "total_len": total_len,
+         "bold": bold, "final": final}
+    _PROC[key] = d
+    return d
+
+
+# ---------------------------------------------------------------- scene prep / timing
+def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, max_draw=6.0):
+    """scenes: list of {dur, mods: [(path,cx,cy,w,start[,maxdraw])], ops: [...]} → adds `prepared`."""
+    for sc in scenes:
+        d = sc["dur"]
+        mods = []
+        for tup in sc["mods"]:
+            path, cx, cy, w, start = tup[:5]
+            maxdraw = tup[5] if len(tup) > 5 else None
+            a = prep_asset(path, w, style)
+            ox = int(round(cx - a["w"] / 2))
+            oy = int(round(cy - a["h"] / 2))
+            ox = max(0, min(W - a["w"], ox))
+            oy = max(0, min(H - a["h"], oy))
+            total = a["total_len"]
+            draw_dur = max(min_draw, min(max_draw, total / speed))
+            if maxdraw is not None:
+                draw_dur = max(0.9, min(draw_dur, float(maxdraw)))
+            t0 = float(start)
+            t_bold = t0 + draw_dur
+            t_col = t_bold + 0.32
+            if t_col > d - 0.4:
+                avail = max(0.5, d - 0.4 - t0 - 0.32 - 0.25)
+                draw_dur = max(0.5, min(draw_dur, avail))
+                t_bold = t0 + draw_dur
+                t_col = t_bold + 0.32
+            mods.append({"a": a, "ox": ox, "oy": oy, "t0": t0, "draw": draw_dur,
+                         "t_bold": t_bold, "t_col": t_col})
+        sc["prepared"] = mods
+    return scenes
+
+
+def check_overlaps(scenes):
+    """Return list of overlapping module bbox pairs (per scene)."""
+    out = []
+    for sc in scenes:
+        boxes = [(m["ox"], m["oy"], m["ox"] + m["a"]["w"], m["oy"] + m["a"]["h"])
+                 for m in sc.get("prepared", [])]
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                a, b = boxes[i], boxes[j]
+                ox = min(a[2], b[2]) - max(a[0], b[0])
+                oy = min(a[3], b[3]) - max(a[1], b[1])
+                if ox > 0 and oy > 0:
+                    out.append({"scene": sc.get("sid", "?"), "i": i, "j": j, "ox": ox, "oy": oy})
+    return out
+
+
+def timeline(scenes, lead=0.4, gap=0.5, tail=1.0):
+    starts = []
+    cur = lead
+    for sc in scenes:
+        starts.append(cur)
+        cur += sc["dur"] + gap
+    total = starts[-1] + scenes[-1]["dur"] + tail
+    return starts, total
+
+
+# ---------------------------------------------------------------- frame rendering
+_BASE_CACHE = {}
+
+
+def base_frame(style, W=1920, H=1080):
+    key = (style.get("id"), W, H, tuple(style["palette"]["bg"]))
+    if key not in _BASE_CACHE:
+        arr = np.empty((H, W, 3), dtype=np.uint8)
+        arr[:] = tuple(style["palette"]["bg"])
+        _BASE_CACHE[key] = arr
+    return _BASE_CACHE[key]
+
+
+def partial_line_layer(a, L):
+    h, w = a["h"], a["w"]
+    ll = np.zeros((h, w), dtype=bool)
+    acc = 0.0
+    tip = None
+    for s in a["trails"]:
+        if L <= acc:
+            break
+        rem = L - acc
+        p = s["p"]
+        if rem >= s["len"]:
+            part = p
+        else:
+            cum = s["cum"]
+            idx = int(np.searchsorted(cum, rem))
+            idx = min(max(idx, 1), len(p) - 1)
+            fr = (rem - cum[idx - 1]) / max(1e-9, cum[idx] - cum[idx - 1])
+            q = p[idx - 1] + (p[idx] - p[idx - 1]) * fr
+            part = np.vstack([p[:idx], q[None, :]])
+            tip = (float(part[-1, 1]), float(part[-1, 0]))
+        yi = part[:, 0].astype(int)
+        xi = part[:, 1].astype(int)
+        ok = (yi >= 0) & (yi < h) & (xi >= 0) & (xi < w)
+        ll[yi[ok], xi[ok]] = True
+        acc += s["len"]
+    return ll, tip
+
+
+def draw_pen(img, x, y, pen):
+    d = ImageDraw.Draw(img)
+    ang = math.radians(-58)
+    ux, uy = math.cos(ang), math.sin(ang)
+    nx, ny = -uy, ux
+
+    def corner(t, w, side):
+        return (x + ux * t + nx * w * side, y + uy * t + ny * w * side)
+
+    def quad(t0, t1, w):
+        return [corner(t0, w, 1), corner(t1, w, 1), corner(t1, w, -1), corner(t0, w, -1)]
+
+    pc = tuple(pen.get("outline", (30, 41, 55)))
+    pb = tuple(pen.get("body", (255, 255, 255)))
+    pband = tuple(pen.get("band", (226, 110, 30)))
+    d.polygon([(x, y), corner(11, 3.5, 1), corner(11, 3.5, -1)], fill=pc)
+    q = quad(10, 74, 5)
+    d.polygon(q, fill=pb)
+    d.line(q + [q[0]], fill=pc, width=3, joint="curve")
+    q2 = quad(11, 28, 5)
+    d.polygon(q2, fill=pband)
+    d.line([q2[0], q2[1]], fill=pc, width=2)
+    d.line([q2[2], q2[3]], fill=pc, width=2)
+    d.line([q2[3], q2[0]], fill=pc, width=2)
+    q3 = quad(70, 76, 6)
+    d.polygon(q3, fill=pc)
+
+
+def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
+    """Render one frame of a prepared scene at local time `lt` (seconds)."""
+    out = base_frame(style, W, H).copy()
+    ink = tuple(style["palette"]["ink"])
+    ink_np = np.array(ink, dtype=np.uint8)
+    bg = tuple(style["palette"]["bg"])
+    line = style.get("line", {})
+    pen = None
+    for m in sc["prepared"]:
+        if lt < m["t0"]:
+            continue
+        a = m["a"]
+        ox, oy = m["ox"], m["oy"]
+        h, w = a["h"], a["w"]
+        if lt < m["t_bold"]:
+            p = (lt - m["t0"]) / m["draw"]
+            ll, tip = partial_line_layer(a, a["total_len"] * min(1.0, max(0.0, p)))
+            vis = dilate(ll, int(line.get("draw_dilate", 1)))
+            reg = np.empty((h, w, 3), dtype=np.uint8)
+            reg[:] = bg
+            reg[vis] = ink_np
+            out[oy:oy + h, ox:ox + w] = reg
+            if tip is not None and p < 1.0:
+                pen = (ox + tip[0], oy + tip[1])
+        elif lt < m["t_col"]:
+            reg = np.empty((h, w, 3), dtype=np.uint8)
+            reg[:] = bg
+            reg[a["bold"]] = ink_np
+            out[oy:oy + h, ox:ox + w] = reg
+        else:
+            out[oy:oy + h, ox:ox + w] = a["final"]
+    img = Image.fromarray(out)
+    d = ImageDraw.Draw(img)
+    for op in sc.get("ops", []):
+        if op["kind"] == "box" and lt >= op["t"]:
+            d.rectangle([op["x0"], op["y0"], op["x1"], op["y1"]],
+                        fill=op["fill"], outline=op["outline"], width=5)
+        elif op["kind"] == "text" and lt >= op["t0"]:
+            s = op["s"]
+            if not op.get("instant"):
+                fr = min(1.0, (lt - op["t0"]) / max(1e-6, op["t1"] - op["t0"]))
+                s = s[:int(round(len(s) * fr))]
+                if not s:
+                    continue
+            d.text((op["x"], op["y"]), s, font=fonts.get(op["size"], op["bold"]),
+                   fill=tuple(op["color"]), anchor=op["anchor"])
+    if pen is not None:
+        draw_pen(img, pen[0], pen[1], style["pen"])
+    return img
+
+
+# ---------------------------------------------------------------- usage helpers
+def read_wav_dur(path):
+    with wave.open(str(path), "rb") as w:
+        return w.getnframes() / w.getframerate()
+
+
+def make_text_ops(ops, s, x, y, size, t0, t1=None, color=(30, 41, 55), bold=True,
+                  anchor="mm", instant=False):
+    """Helper to append a text op (does not mutate external state)."""
+    if t1 is None:
+        t1 = t0
+    ops.append({"kind": "text", "s": s, "x": x, "y": y, "size": size, "color": color,
+                "bold": bold, "anchor": anchor, "t0": float(t0),
+                "t1": float(max(t0 + 0.05, t1)), "instant": instant})
+
+
+def phrase_time(text, dur, phrase, frac=0.0):
+    i = text.find(phrase)
+    if i < 0:
+        return None
+    return dur * (i + frac * len(phrase)) / len(text)
+
+
+def write_preview_sheets(scenes, out_dir, style, fonts=None, W=1920, H=1080,
+                         fractions=(0.55, 0.99), scenes_per_sheet=2, tile=(800, 450)):
+    os.makedirs(out_dir, exist_ok=True)
+    fonts = fonts or FontBook()
+    paths = []
+    for base in range(0, len(scenes), scenes_per_sheet):
+        tiles = []
+        for sc in scenes[base:base + scenes_per_sheet]:
+            for frac in fractions:
+                im = render_scene_frame(sc, sc["dur"] * frac, style, fonts, W, H)
+                tiles.append(im.resize(tile, Image.LANCZOS))
+        cols = len(fractions)
+        rows = len(scenes[base:base + scenes_per_sheet])
+        tw, th = tile
+        grid = Image.new("RGB", (tw * cols + 10 * (cols - 1), th * rows + 10 * (rows - 1)), "white")
+        for i, im in enumerate(tiles):
+            c, r = i % cols, i // cols
+            grid.paste(im, (c * (tw + 10), r * (th + 10)))
+        p = os.path.join(out_dir, f"sheet_{base // scenes_per_sheet}.jpg")
+        grid.save(p, quality=88)
+        paths.append(p)
+    return paths
+
+
+def dump_layout(scenes, path):
+    data = [{"sid": sc.get("sid"), "dur": sc["dur"],
+             "mods": [{"key": os.path.basename(m["a"]["key"]), "ox": m["ox"], "oy": m["oy"],
+                       "w": m["a"]["w"], "h": m["a"]["h"], "t0": round(m["t0"], 2),
+                       "draw": round(m["draw"], 2), "t_col": round(m["t_col"], 2)}
+                      for m in sc["prepared"]]}
+            for sc in scenes]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+
+
+def render_video(scenes, out_path, audio_path=None, style=None, fonts=None, W=1920, H=1080, FPS=24,
+                 lead=0.4, gap=0.5, tail=1.0, crf=20, log_every=600):
+    """Render all prepared scenes to mp4 with ffmpeg (libx264 + optional AAC narration)."""
+    if style is None:
+        raise ValueError("style is required")
+    fonts = fonts or FontBook()
+    starts, total = timeline(scenes, lead, gap, tail)
+    n = int(round(total * FPS))
+    print(f"total {total:.2f}s frames {n}", flush=True)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error",
+           "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
+           "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-"]
+    if audio_path:
+        cmd += ["-i", str(audio_path),
+                "-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "160k", "-t", f"{total:.2f}", "-movflags", "+faststart", str(out_path)]
+    else:
+        cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p",
+                "-t", f"{total:.2f}", "-movflags", "+faststart", str(out_path)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    t0 = time.time()
+    si = 0
+    base_blank = None
+    for fi in range(n):
+        t = fi / FPS
+        while si < len(scenes) - 1 and t >= starts[si] + scenes[si]["dur"] + gap:
+            si += 1
+        lt = t - starts[si]
+        if lt < 0:
+            if base_blank is None:
+                base_blank = Image.fromarray(base_frame(style, W, H))
+            im = base_blank
+        else:
+            if lt > scenes[si]["dur"]:
+                lt = scenes[si]["dur"]
+            im = render_scene_frame(scenes[si], lt, style, fonts, W, H)
+        proc.stdin.write(im.tobytes())
+        if log_every and fi % log_every == 0:
+            el = time.time() - t0
+            print(f"frame {fi}/{n} S{si} t={t:.1f} elapsed {el:.0f}s "
+                  f"eta {el / max(1, fi + 1) * (n - fi - 1):.0f}s", flush=True)
+    proc.stdin.close()
+    rc = proc.wait()
+    size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+    print("done", rc, size, "elapsed", round(time.time() - t0), flush=True)
+    return {"rc": rc, "size": size, "total": total}
