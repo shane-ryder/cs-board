@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -57,6 +58,8 @@ DEFAULT_CONFIG = {
     "tts_url": "http://127.0.0.1:7860",
     "tts_url_2": "",
     "tts_mode": "gradio",
+    "edge_voice": "en-US-AndrewNeural",
+    "edge_rate": "+0%",
     "tts_emotion_mode": 0,
     "tts_emotion_weight": 0.65,
     "tts_emotion_vectors": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -1146,9 +1149,12 @@ def provider_post(config: dict[str, Any], endpoint: str, payload: dict[str, Any]
     for attempt in range(3):
         try:
             with httpx.Client(timeout=timeout) as client:
+                headers = {"Authorization": f"Bearer {config['api_key']}", "Content-Type": "application/json"}
+                if "opencode.ai" in str(config.get("base_url") or ""):
+                    headers["x-opencode-session"] = str(config.get("opencode_session") or "csboard-local-1")
                 response = client.post(
                     f"{config['base_url'].rstrip('/')}/{endpoint.lstrip('/')}",
-                    headers={"Authorization": f"Bearer {config['api_key']}", "Content-Type": "application/json"},
+                    headers=headers,
                     json=payload,
                 )
             if response.is_error:
@@ -1713,11 +1719,39 @@ PPT 已确定的视觉策略：{scene.get('visual_strategy', '左侧文字，右
 禁止任何文字、字母、数字、Logo、水印、边框和对话框。画面底部保留约 16% 空白作为字幕安全区。"""
 
 
+def _generate_image_via_codex_bridge(prompt: str, target: Path, reference_images: list[Path] | None,
+                                     aspect_ratio: str, quality: str, job_id: str | None = None) -> None:
+    """Hermes openai-codex OAuth image bridge (image_base_url = hermes+codex://)."""
+    size = str(ASPECT_RATIO_SPECS[aspect_ratio]["image_size"])
+    q = quality if quality in {"low", "medium", "high", "xhigh", "max"} else "medium"
+    cmd = [sys.executable, str(ROOT / "scripts" / "codex_image_bridge.py"), "--prompt", prompt,
+           "--out", str(target), "--size", size, "--quality", q]
+    for ref in reference_images or []:
+        cmd += ["--ref", str(ref)]
+    last = ""
+    for attempt in range(3):
+        target.unlink(missing_ok=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        if result.returncode == 0 and valid_image_file(target):
+            return
+        last = (result.stderr or result.stdout or "").strip()[:500]
+        if attempt == 2:
+            break
+        if job_id and job_id in JOBS:
+            update_job(job_id, stage=f"Codex 图片异常，正在自动重试 {attempt + 2}/3",
+                       model_retry_count=int(JOBS[job_id].get("model_retry_count", 0)) + 1)
+        time.sleep(provider_retry_delay(attempt))
+    raise RuntimeError(f"Codex 图片桥接失败：{last}")
+
+
 def generate_image(config: dict[str, Any], prompt: str, target: Path, reference_images: list[Path] | None = None, job_id: str | None = None, aspect_ratio: str = DEFAULT_ASPECT_RATIO, quality: str = "medium") -> None:
     # OpenLux documents a 1000-character limit for this GPT Image route.
     config = image_provider_config(config)
     compact_prompt = prompt if len(prompt) <= 1000 else f"{prompt[:830]}\n{prompt[-160:]}"
     aspect_ratio = aspect_ratio_label(aspect_ratio)
+    if str(config.get("base_url") or "").strip().lower().startswith("hermes+codex://"):
+        _generate_image_via_codex_bridge(compact_prompt, target, reference_images, aspect_ratio, quality, job_id)
+        return
     request_payload = {
         "model": config["image_model"],
         "prompt": compact_prompt,
@@ -1898,6 +1932,26 @@ def preprocess_tts_text(text: str) -> str:
 
 def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, target: Path) -> None:
     tts_config = normalize_tts_config(config)
+    if str(tts_config.get("tts_mode") or "") == "edge":
+        try:
+            import edge_tts
+        except ImportError as exc:
+            raise RuntimeError("Edge TTS 未安装（在 CS Board 的 .venv 中安装 edge-tts）") from exc
+        voice = str(tts_config.get("edge_voice") or "en-US-AndrewNeural")
+        rate = str(tts_config.get("edge_rate") or "+0%")
+        tmp_mp3 = target.with_suffix(".edge.mp3")
+        tmp_mp3.unlink(missing_ok=True)
+
+        async def _run_edge() -> None:
+            await edge_tts.Communicate(copy, voice, rate=rate).save(str(tmp_mp3))
+
+        asyncio.run(_run_edge())
+        if not tmp_mp3.exists() or tmp_mp3.stat().st_size == 0:
+            raise RuntimeError("Edge TTS 没有返回音频")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp_mp3),
+                        "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(target)], check=True)
+        tmp_mp3.unlink(missing_ok=True)
+        return
     if tts_config.get("tts_mode") == "fastapi":
         with httpx.Client(timeout=900) as client, reference.open("rb") as audio:
             response = client.post(
@@ -1998,7 +2052,7 @@ def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, t
 
 def synthesize_voice(config: dict[str, Any], reference: Path, copy: str, target: Path) -> None:
     """Retry transient LAN failures while keeping TTS concurrency at one."""
-    tts_copy = preprocess_tts_text(copy)
+    tts_copy = copy if str(config.get("tts_mode") or "") == "edge" else preprocess_tts_text(copy)
     last_error: Exception | None = None
     for attempt in range(4):
         try:
@@ -3127,15 +3181,23 @@ def test_config(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         results["openlux"] = {"ok": False, "message": str(exc)}
     try:
-        models = provider_models(image_provider_config(config))
-        image_model = str(config["image_model"])
-        if models and image_model not in models:
-            raise RuntimeError(f"当前 Key 的模型列表中没有 {image_model}")
-        results["image"] = {"ok": True, "message": f"{image_model} 已可用" if models else f"{image_model} 将在生成时验证"}
+        if str(config.get("image_base_url") or "").strip().lower().startswith("hermes+codex://"):
+            results["image"] = {"ok": True, "message": "Hermes Codex 图片桥接已配置（gpt-image-2）"}
+        else:
+            models = provider_models(image_provider_config(config))
+            image_model = str(config["image_model"])
+            if models and image_model not in models:
+                raise RuntimeError(f"当前 Key 的模型列表中没有 {image_model}")
+            results["image"] = {"ok": True, "message": f"{image_model} 已可用" if models else f"{image_model} 将在生成时验证"}
     except Exception as exc:
         results["image"] = {"ok": False, "message": str(exc)}
     tts_results: list[dict[str, Any]] = []
+    if str(config.get("tts_mode") or "") == "edge":
+        tts_results.append({"index": 1, "url": "edge", "ok": True,
+                            "message": f"Edge TTS 已配置（{config.get('edge_voice') or 'en-US-AndrewNeural'}）"})
     for index, url in enumerate(configured_tts_nodes(config), 1):
+        if str(config.get("tts_mode") or "") == "edge":
+            break
         try:
             check = f"{url}/gradio_api/info" if config.get("tts_mode") == "gradio" else f"{url}/api/health"
             response = httpx.get(check, timeout=8)
