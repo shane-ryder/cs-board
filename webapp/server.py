@@ -5260,3 +5260,9 @@ def download_job(job_id: str) -> FileResponse:
     if not path.is_file():
         raise HTTPException(404, "视频尚未生成")
     return FileResponse(path, media_type="video/mp4", filename=f"whiteboard-{job_id}.mp4")
+
+
+# ---- 英文时政视频工作流（独立模块 webapp/workflow.py）----
+from webapp.workflow import router as workflow_router  # noqa: E402
+
+app.include_router(workflow_router)
