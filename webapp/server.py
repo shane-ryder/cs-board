@@ -2387,6 +2387,11 @@ def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, t
         except ImportError as exc:
             raise RuntimeError("Edge TTS 未安装（在 CS Board 的 .venv 中安装 edge-tts）") from exc
         voice = str(tts_config.get("edge_voice") or "en-US-AndrewNeural")
+        if re.search(r"[\u4e00-\u9fff]", str(copy or "")):
+            if not str(voice).lower().startswith("zh-"):
+                voice = "zh-CN-YunxiNeural"
+        elif str(voice).lower().startswith("zh-"):
+            voice = "en-US-AndrewNeural"
         rate = str(tts_config.get("edge_rate") or "+0%")
         tmp_mp3 = target.with_suffix(".edge.mp3")
         tmp_mp3.unlink(missing_ok=True)
