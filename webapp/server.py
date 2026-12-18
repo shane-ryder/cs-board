@@ -977,6 +977,233 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
     return scenes
 
 
+def _split_narration_chunks(copy: str, target: int = 900) -> list[tuple[int, int, str]]:
+    """Split a long narration into paragraph-aligned chunks for per-chunk storyboard planning."""
+    spans: list[tuple[int, int]] = []
+    for m in re.finditer(r"[^\n]+", copy):
+        s, e = m.start(), m.end()
+        if e - s <= int(target * 1.25):
+            spans.append((s, e)); continue
+        # long paragraph: split at sentence punctuation
+        sub_start = s
+        for pm in re.finditer(r"[。！？!?\.]+", copy[s:e]):
+            pe = s + pm.end()
+            if pe - sub_start >= target:
+                spans.append((sub_start, pe)); sub_start = pe
+        if sub_start < e:
+            spans.append((sub_start, e))
+    chunks: list[tuple[int, int]] = []
+    cur_s = cur_e = None
+    for s, e in spans:
+        if cur_s is None:
+            cur_s, cur_e = s, e
+        elif e - cur_s <= target:
+            cur_e = e
+        else:
+            chunks.append((cur_s, cur_e)); cur_s, cur_e = s, e
+    if cur_s is not None:
+        chunks.append((cur_s, cur_e))
+    out: list[tuple[int, int, str]] = []
+    for s, e in chunks:
+        seg = copy[s:e].strip()
+        if not seg:
+            continue
+        real_s = copy.find(seg, s)
+        out.append((real_s, real_s + len(seg), seg))
+    return out
+
+
+def _long_plan_llm_contexts(config: dict[str, Any], text: str, dur_s: float, total_s: float,
+                            part_no: int, part_total: int, is_en: bool, job_id: str | None) -> list[dict[str, Any]]:
+    people_rule_en = ("People are situational: whenever the narration involves human action or a human setting (work, production, "
+                      "shopping, decisions, analysis, speaking), the element that needs a human must name that concrete person and action; "
+                      "purely numerical/chart/map/object elements stay people-free, and never add an extra presenter/bystander/pet.")
+    people_rule_cn = "人物按语境需要：涉及人的行为或场景的元素必须写明具体人物与动作；纯数字/图表/地图/物体元素保持无人物，禁止擅自添加讲解者、路人或宠物。"
+    if is_en:
+        prompt = f"""You are the storyboard director for an English whiteboard explainer VIDEO. This is part {part_no}/{part_total} of a long narration (total {total_s:.0f}s); this part is about {dur_s:.0f}s. Only design the visuals for THIS part; do not repeat other parts.
+
+Narration of this part:
+\"\"\"{text}\"\"\"
+
+- Divide THIS part into visual CONTEXT boards of roughly 25-45 seconds each (1-2 boards for short parts, more for longer parts). A context is one coherent theme on one whiteboard; open a new context only at a real theme change.
+- Each context has 2-3 elements (max 4), drawn as a growing board. One element = one simple visual group (may combine a subject with one closely related prop). Do NOT give an element for every sentence; most sentences add nothing new.
+- Space element triggers 6-12 seconds apart; if several items are listed quickly, combine them into one compound element.
+- Each element: {{"prompt": "<isolated concrete drawable English element, subject + action/objects, no text/numbers/letters/signs/scenery>", "trigger_quote": "<EXACT VERBATIM phrase of 2-10 words from inside this part>"}}.
+- Contexts cover this part in spoken order; each context's start_quote is an EXACT VERBATIM substring of this part; the first context starts at the first words of this part. Elements' trigger_quote must be verbatim within their own context (after start_quote and before next start_quote), in nondecreasing order.
+- Elements describe visible objects/actions only; never invent numbers/years/values; no text/signs in images; no scenery/background/ground line.
+- {people_rule_en}
+- key_text: short English keyword phrase (2-5 words, <=26 chars, no punctuation). context: one English sentence.
+- line_weight / weight: "fine" | "normal" | "bold" chosen by tone/importance (vary; bold for emphasis).
+
+Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_text": "...", "line_weight": "normal", "elements": [{{"prompt": "...", "trigger_quote": "...", "weight": "normal"}}]}}]}}"""
+    else:
+        prompt = f"""你是中文白板解说动画的分镜导演。这是超长旁白（全长约 {total_s:.0f} 秒）的第 {part_no}/{part_total} 段，本段约 {dur_s:.0f} 秒。请只为本段设计画面语境板，不要重复其他段。
+
+本段旁白：
+\"\"\"{text}\"\"\"
+
+- 把本段分成若干**语境白板（context）**，每块约 25～45 秒（短段 1～2 块，长段可多块）；同一主题/举例补充保持同一块板，只有真正换主题才开新板。
+- 每块板 2～3 个元素（最多 4 个），像图标逐步累积；每个元素=一组简单画面（一个主体+一个紧密相关道具即可）；不要每句配一个元素，大多数句子不新增元素。
+- 元素触发间隔 6～12 秒；一口气列举多个东西就合并成一个组合元素。
+- 每个元素格式：{{"prompt": "<孤立、具体可画的中文元素，主体+动作/物件，不要文字、数字、招牌、场景>", "trigger_quote": "<本段旁白中的逐字原文短语2～10字，念到这句时开始画这个元素>"}}。
+- 语境段按口播顺序完整覆盖本段；每个 start_quote 必须是本段旁白的逐字原文，第一段从本段第一个字开始；元素的 trigger_quote 必须在本语境范围内逐字出现，按触发顺序排列。
+- 只写可见的物体/动作，不要文字、数字、年份、图表数值、背景、地面线。
+- {people_rule_cn}
+- key_text：4～10 个汉字的关键词，无标点，准确概括本语境。context：一句中文说明整幅画面的意思。
+- line_weight / weight："fine" | "normal" | "bold" 按语气与重要度选择（要有变化；bold 用于强调）。
+
+只返回 JSON：{{"contexts": [{{"start_quote": "...", "context": "...", "key_text": "...", "line_weight": "normal", "elements": [{{"prompt": "...", "trigger_quote": "...", "weight": "normal"}}]}}]}}"""
+    raw = None
+    for attempt in range(3):
+        try:
+            payload = provider_post(config, "responses", {"model": config["text_model"], "input": prompt}, job_id=job_id)
+            data = parse_json_block(extract_response_text(payload))
+            if isinstance(data, dict) and isinstance(data.get("contexts"), list):
+                raw = data
+            elif isinstance(data, list):
+                raw = {"contexts": data}
+            if raw and raw.get("contexts"):
+                break
+        except Exception as exc:
+            print(f"[long-plan] part {part_no} attempt {attempt+1} failed: {exc}", flush=True)
+        raw = None
+    return list(raw.get("contexts") or []) if raw else []
+
+
+def build_long_narrative_plan(config: dict[str, Any], copy: str, duration: float, style: str,
+                              character_context: str, job_id: str | None, job_dir: Path) -> list[dict[str, Any]] | None:
+    """Chunked storyboard planning for long narrations (multi-minute to 30+ min episodes).
+    Each ~900-char chunk is planned by the LLM separately, then all contexts are assembled
+    onto the global WordBoundary timeline."""
+    from scripts.add_key_text import clean_key_text
+    events: list[dict[str, Any]] = []
+    timing_path = job_dir / "word_timing.json"
+    if timing_path.exists():
+        try:
+            loaded = json.loads(timing_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                events = loaded
+        except Exception:
+            events = []
+    pairs = _word_char_times(copy, events) if events else []
+    is_en = copy_language(copy) == "en"
+    chunks = _split_narration_chunks(copy, 900)
+    if not chunks:
+        return None
+    raw_contexts: list[dict[str, Any]] = []
+    total = len(chunks)
+    for ci, (cs, ce, seg) in enumerate(chunks):
+        t0 = _time_at_char(pairs, cs, duration * cs / max(1, len(copy))) if pairs else duration * cs / max(1, len(copy))
+        t1 = _time_at_char(pairs, ce, duration * ce / max(1, len(copy))) if pairs else duration * ce / max(1, len(copy))
+        if ci == total - 1:
+            t1 = duration
+        dur_s = max(5.0, t1 - t0)
+        print(f"[long-plan] chunk {ci+1}/{total} chars={len(seg)} dur={dur_s:.0f}s", flush=True)
+        ctxs = _long_plan_llm_contexts(config, seg, dur_s, duration, ci + 1, total, is_en, job_id)
+        located: list[dict[str, Any]] = []
+        cursor = 0
+        for k, ctx in enumerate(ctxs):
+            if not isinstance(ctx, dict):
+                continue
+            sq = str(ctx.get("start_quote") or "").strip()
+            if k == 0:
+                sp = 0
+            else:
+                span = _find_quote_span(seg, sq, cursor + 1) if sq else None
+                if not span or span[0] <= cursor:
+                    continue
+                sp = span[0]
+            els_raw = ctx.get("elements") or []
+            els: list[dict[str, Any]] = []
+            ctx_w = _line_weight_value(ctx.get("line_weight"), 1)
+            for el in els_raw if isinstance(els_raw, list) else []:
+                if isinstance(el, dict):
+                    pr = str(el.get("prompt") or el.get("element") or "").strip()
+                    tg = str(el.get("trigger_quote") or el.get("trigger") or "").strip()
+                    ew = _line_weight_value(el.get("weight") if el.get("weight") is not None else el.get("line_weight"), ctx_w)
+                else:
+                    pr, tg, ew = str(el).strip(), "", ctx_w
+                if pr:
+                    els.append({"prompt": pr, "trigger_quote": tg, "weight": ew})
+            if not els:
+                fallback = str(ctx.get("context") or ctx.get("key_text") or "main subject").strip()
+                els = [{"prompt": fallback, "trigger_quote": "", "weight": ctx_w}]
+            located.append({"ctx": ctx, "sp": sp, "els": els, "weight": ctx_w,
+                            "sq": sq if k else seg[:40]})
+            cursor = sp
+        if not located:
+            located = [{"ctx": {"context": "本段内容", "key_text": seg[:14], "line_weight": "normal"},
+                        "sp": 0,
+                        "els": [{"prompt": (seg[:60] if is_en else seg[:30]), "trigger_quote": "", "weight": 1}],
+                        "weight": 1, "sq": seg[:40]}]
+        for k, item in enumerate(located):
+            ep = located[k + 1]["sp"] if k + 1 < len(located) else len(seg)
+            item["cs"], item["ce"] = cs, ce
+            item["gsp"], item["gep"] = cs + item["sp"], cs + ep
+            item["ctx_text"] = seg[item["sp"]:ep].strip()
+            item["chunk_end"] = (k == len(located) - 1)
+            raw_contexts.append(item)
+        update_job(job_id or "", progress=25 + int((ci + 1) / total * 8), stage=f"正在规划长视频画面（{ci+1}/{total} 段）")
+    if not raw_contexts:
+        return None
+    # global start times
+    start_times: list[float] = []
+    for i, item in enumerate(raw_contexts):
+        if i == 0:
+            t = 0.0
+        else:
+            t = _time_at_char(pairs, item["gsp"], duration * item["gsp"] / max(1, len(copy))) if pairs else duration * item["gsp"] / max(1, len(copy))
+            t = max(t, start_times[-1] + 0.3)
+        start_times.append(min(t, max(0.0, duration - 0.3)))
+    start_times[0] = 0.0
+    end_times = start_times[1:] + [duration]
+    scenes: list[dict[str, Any]] = []
+    for i, item in enumerate(raw_contexts):
+        ctx = item["ctx"]
+        dur_s = max(0.5, end_times[i] - start_times[i])
+        els = item["els"][:4]
+        n = len(els)
+        prompts, step_quotes, weights, trigger_rel = [], [], [], []
+        ctx_text = item["ctx_text"]
+        for k, el in enumerate(els):
+            pr, tg = el["prompt"], el.get("trigger_quote") or ""
+            prompts.append(pr)
+            weights.append(int(el["weight"]))
+            matched, rel = "", None
+            span = _find_quote_span(ctx_text, tg, 0) if tg else None
+            if span:
+                matched = ctx_text[span[0]:span[1]]
+                abs_pos = item["gsp"] + span[0]
+                abs_t = _time_at_char(pairs, abs_pos, start_times[i] + dur_s * (k + 1) / (n + 1)) if pairs else start_times[i] + dur_s * (k + 1) / (n + 1)
+                rel = max(0.0, min(dur_s - 0.2, abs_t - start_times[i]))
+            if rel is None:
+                rel = dur_s * (k + 0.6) / (n + 0.6)
+            step_quotes.append(matched)
+            trigger_rel.append(rel)
+        starts: list[float] = []
+        max_start = max(0.05, dur_s - 1.0)
+        for k, rel in enumerate(trigger_rel):
+            st = max(0.05, float(rel) - 0.12)
+            if k > 0:
+                st = max(st, starts[-1] + 0.95)
+            starts.append(round(min(st, max_start), 3))
+        scenes.append({
+            "_plan_mode": "narrative_context_v1",
+            "text": ctx_text,
+            "title": str(ctx.get("context") or "")[:120],
+            "key_text": clean_key_text(str(ctx.get("key_text") or ctx.get("context") or ""), 26 if is_en else 10),
+            "concept": str(ctx.get("context") or ""),
+            "elements": prompts,
+            "element_triggers": step_quotes,
+            "element_starts": starts,
+            "line_weight": item["weight"],
+            "element_line_weights": weights,
+            "start_quote": str(ctx.get("start_quote") or ""),
+            "duration_ms": int(round(dur_s * 1000)),
+        })
+    return scenes
+
+
 def load_config() -> dict[str, Any]:
     STATE_DIR.mkdir(exist_ok=True)
     if not CONFIG_PATH.exists():
@@ -3374,8 +3601,12 @@ def model_stage(job_id: str, copy: str, style: str, reference: Path, scenes_per_
             if not has_narrative_marker:
                 begin_phase(job_id, "planning", "内容结构", "正在按叙事语境与台词触发点规划画面", 25)
                 try:
-                    narr_scenes = build_narrative_context_plan(
-                        config, copy, duration, style, character_context, job_id, job_dir)
+                    if len(copy) > 1600:
+                        narr_scenes = build_long_narrative_plan(
+                            config, copy, duration, style, character_context, job_id, job_dir)
+                    else:
+                        narr_scenes = build_narrative_context_plan(
+                            config, copy, duration, style, character_context, job_id, job_dir)
                 except Exception as exc:
                     print(f"[narrative-plan] failed, fallback to legacy plan: {exc}", flush=True)
                     narr_scenes = None
