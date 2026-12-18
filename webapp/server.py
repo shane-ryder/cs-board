@@ -3066,6 +3066,7 @@ def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str
         brief = STYLE_BRIEF_EN.get(style) or "clean hand-drawn explainer illustration with restrained flat colour."
         simple_clause = ("Keep the drawing clean and simple: basic facial features (eyes, nose, simple mouth; glasses if the subject wears them) "
                          "and simply outlined windows/doors on buildings are good, but omit clothing folds, hatching, texture, tiny decorations and ornate detail. "
+                         "Use only 2-3 main shapes/figures per element; simplify every figure to its essential form; avoid crowded scenes and many small props; do not draw tiny cards, badges, signs or embedded words. "
                          ) if style == "极简细线平涂" else ""
         return (
             f"Draw an isolated illustration of: {subject}. "
@@ -3080,6 +3081,7 @@ def build_element_prompt(scene: dict[str, Any], element: str, style: str) -> str
                  "明确要求讲解者时使用与前文一致的固定主角形象。")
     brief = element_style_recipe(style)
     simple_cn = ("画面保持简洁：保留基本五官（眼睛、鼻子、简单的嘴；戴眼镜才画眼镜）和建筑物的简化窗/门，但省略衣服褶皱、排线、纹理、微小装饰和繁复细节。"
+                 "每个元素只保留 2–3 个主要形状/主体，复杂场景要简化；不要画小卡片、小徽章、小招牌或嵌入文字。"
                  ) if style == "极简细线平涂" else ""
     return (f"画一张孤立元素的插画：{subject}。只画这一个主体（或与它紧密相关的小组合），居中、四周留出大片空白，纯色平整浅色背景；"
             f"无场景、无地面、无投影、无边框。画风：{brief} {char_rule}"
@@ -3165,8 +3167,8 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     W, H = (1440, int(round(1440 * ah / aw))) if aw >= ah else (int(round(1440 * aw / ah)), 1440)
     override = module_style_override(style)
     ink = list(override["palette"]["ink"])
-    ux0, ux1 = int(W * 0.035), int(W * 0.965)
-    uy0, uy1 = int(H * 0.145), int(H * 0.835)
+    ux0, ux1 = int(W * 0.028), int(W * 0.972)
+    uy0, uy1 = int(H * 0.125), int(H * 0.855)
     uw, uh = ux1 - ux0, uy1 - uy0
     out_scenes: list[dict[str, Any]] = []
     for si, scene in enumerate(scenes, 1):
@@ -3211,14 +3213,14 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             local = k % PAGE_CAP
             page_labels = labels[pg * PAGE_CAP:(pg + 1) * PAGE_CAP]
             npg = len(page_labels)
-            # bigger elements: 3-4 items use a 2-column grid (2x2) instead of one cramped row
-            _GRID_2 = [(0.0, 0.5, 0.02, 0.98, 0.26, 0.50, 1.0), (0.5, 1.0, 0.02, 0.98, 0.74, 0.50, 1.0)]
-            _GRID_3 = [(0.0, 0.5, 0.0, 0.51, 0.255, 0.265, 1.0), (0.5, 1.0, 0.0, 0.51, 0.745, 0.265, 1.0),
-                       (0.13, 0.87, 0.51, 1.0, 0.50, 0.755, 0.97)]
-            _GRID_4 = [(0.0, 0.5, 0.0, 0.50, 0.255, 0.265, 1.0), (0.5, 1.0, 0.0, 0.50, 0.745, 0.265, 1.0),
-                       (0.0, 0.5, 0.50, 1.0, 0.255, 0.735, 1.0), (0.5, 1.0, 0.50, 1.0, 0.745, 0.735, 1.0)]
+            # larger elements: 1 = full board, 2 = two tall columns, 3 = three tall columns, 4 = 2x2 grid
+            _GRID_2 = [(0.0, 0.5, 0.0, 1.0, 0.25, 0.5, 0.93), (0.5, 1.0, 0.0, 1.0, 0.75, 0.5, 0.93)]
+            _GRID_3 = [(0.0, 1/3, 0.0, 1.0, 1/6, 0.5, 0.88), (1/3, 2/3, 0.0, 1.0, 0.5, 0.5, 0.88),
+                       (2/3, 1.0, 0.0, 1.0, 5/6, 0.5, 0.88)]
+            _GRID_4 = [(0.0, 0.5, 0.0, 0.5, 0.25, 0.26, 0.92), (0.5, 1.0, 0.0, 0.5, 0.75, 0.26, 0.92),
+                       (0.0, 0.5, 0.5, 1.0, 0.25, 0.74, 0.92), (0.5, 1.0, 0.5, 1.0, 0.75, 0.74, 0.92)]
             if npg == 1:
-                xf0, xf1, yf0, yf1, cxf, cyf, fac = (0.0, 1.0, 0.0, 1.0, 0.5, 0.5, 1.0)
+                xf0, xf1, yf0, yf1, cxf, cyf, fac = (0.0, 1.0, 0.0, 1.0, 0.5, 0.5, 0.96)
             elif npg == 2:
                 xf0, xf1, yf0, yf1, cxf, cyf, fac = _GRID_2[local % 2]
             elif npg == 3:
@@ -3231,9 +3233,9 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             cell_bot = uy0 + int(round(uh * yf1))
             cell_w = max(80, cell_end - cell_start)
             cell_h = max(60, cell_bot - cell_top)
-            cell_gap = max(10, int(round(W * 0.010)))
+            cell_gap = max(8, int(round(W * 0.008)))
             sw = max(100, (cell_w - cell_gap) * fac)
-            sh = max(80, cell_h * 0.88 * fac)
+            sh = max(80, cell_h * 0.96 * fac)
             aspect = _element_bbox_aspect(mods_dir / f"s{si:02d}_e{k + 1}.png")
             if aspect >= sw / sh:
                 w = sw
