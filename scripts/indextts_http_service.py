@@ -45,6 +45,7 @@ def load_model() -> None:
         use_bf16=True,
         use_cuda_kernel=False,
         use_deepspeed=False,
+        use_qwen_emo=True,
     )
     print(f"[indextts-http] model loaded in {time.time() - t0:.1f}s", flush=True)
 
