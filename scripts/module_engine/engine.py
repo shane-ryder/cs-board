@@ -186,6 +186,20 @@ def _group_trails_by_object(trails, fg_mask, tw, th, per_cluster_limit=None):
         ordered = []
         for _, _, ts in comps:
             ordered.extend(ts)
+        # User 2026-12-19: follow the reference's pen order — scan left→right, top→bottom
+        # across the whole illustration (row bands) instead of finishing one whole outline
+        # before moving on.  y/x in trail points are (row, col) of the element crop.
+        band = max(8.0, th * 0.085)
+
+        def _scan_key(tr: dict) -> tuple:
+            pts = tr.get("p")
+            if pts is None or len(pts) == 0:
+                return (9999, 9999)
+            ys = [float(q[0]) for q in pts]
+            xs = [float(q[1]) for q in pts]
+            return (int(min(ys) // band), float(min(xs)), float(min(ys)))
+
+        ordered.sort(key=_scan_key)
         return ordered
     except Exception:
         return trails
@@ -257,8 +271,8 @@ def _foreground_mask(a):
     return fg
 
 
-LINE_LIMITS = {"light": 24, "standard": 48, "detailed": 96, "full": None}
-BASIC_LIMITS = {"light": 20, "standard": 44, "detailed": 90, "full": None}
+LINE_LIMITS = {"light": 30, "standard": 52, "detailed": 96, "full": None}
+BASIC_LIMITS = {"light": 36, "standard": 52, "detailed": 90, "full": None}
 
 
 def prep_asset(path, width, style, detail="detailed", line_weight=1, ink_preview="skeleton"):
@@ -347,6 +361,39 @@ def prep_asset(path, width, style, detail="detailed", line_weight=1, ink_preview
 
 
 # ---------------------------------------------------------------- scene prep / timing
+def _reorder_person_trails(trails, a):
+    """User 2026-12-19: for people, finish the whole FACE/HEAD first (top-center zone),
+    then draw the body column by column from the LEFT side (not one lone outline trail)."""
+    if not trails:
+        return trails
+    tw, th = int(a.get("w") or 1), int(a.get("h") or 1)
+
+    def bbox(tr):
+        pts = tr.get("p")
+        if pts is None:
+            pts = []
+        ys = [float(q[0]) for q in pts]
+        xs = [float(q[1]) for q in pts]
+        if not ys:
+            return 0.0, 0.0, 0.0, 0.0
+        return min(ys), max(ys), min(xs), max(xs)
+
+    head, body = [], []
+    for tr in trails:
+        y0, y1, x0, x1 = bbox(tr)
+        cy = (y0 + y1) / 2.0
+        cx = (x0 + x1) / 2.0
+        if cy < th * 0.36 and 0.18 * tw <= cx <= 0.86 * tw:
+            head.append(tr)
+        else:
+            body.append(tr)
+    yband = max(6.0, th * 0.055)
+    head.sort(key=lambda tr: (int(bbox(tr)[0] // yband), bbox(tr)[2]))
+    xband = max(8.0, tw * 0.075)
+    body.sort(key=lambda tr: (int(bbox(tr)[2] // xband), bbox(tr)[0]))
+    return head + body
+
+
 def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, max_draw=6.0, detail="detailed", ink_preview="skeleton"):
     """scenes: list of {dur, mods: [(path,cx,cy,w,start[,maxdraw])], ops: [...]} → adds `prepared`."""
     for sc in scenes:
@@ -357,7 +404,15 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
             path, cx, cy, w, start = tup[:5]
             maxdraw = tup[5] if len(tup) > 5 else None
             lw = tup[6] if len(tup) > 6 else 1
+            is_person = bool(tup[7]) if len(tup) > 7 else False
+            appear_mode = str(tup[8]) if len(tup) > 8 else "draw"
             a = prep_asset(path, w, style, detail, lw, ink_preview)
+            if is_person:
+                reordered = _reorder_person_trails(a["trails"], a)
+                if reordered is not a["trails"]:
+                    a = dict(a)
+                    a["trails"] = reordered
+                    a["total_len"] = sum(t["len"] for t in reordered)
             max_h, max_w = int(H * 0.86), int(W * 0.9)
             if a["h"] > max_h or a["w"] > max_w:
                 scale = min(max_h / a["h"], max_w / a["w"])
@@ -380,7 +435,7 @@ def prepare_scenes(scenes, style, W=1920, H=1080, speed=1400.0, min_draw=1.2, ma
                 t_bold = t0 + draw_dur
                 t_col = t_bold
             mods.append({"a": a, "ox": ox, "oy": oy, "t0": t0, "draw": draw_dur,
-                         "t_bold": t_bold, "t_col": t_col,
+                         "t_bold": t_bold, "t_col": t_col, "mode": appear_mode,
                          "draw_dilate": a.get("draw_dilate", 1), "line_weight": a.get("line_weight", 1)})
         sc["prepared"] = mods
         if sc.get("color_group") and mods:
@@ -503,11 +558,54 @@ def _camera_x_at(sc, lt):
     return x
 
 
+_HAND_CACHE: dict = {}
+
+
+def _hand_image(hand: dict, W: int):
+    """Load the realistic hand+marker PNG, scale by canvas width, and locate its nib tip."""
+    key = (str(hand.get("path")), round(float(hand.get("width_frac", 0.30)), 4), int(W))
+    if key not in _HAND_CACHE:
+        him = Image.open(str(hand["path"])).convert("RGBA")
+        tw = max(40, int(round(float(hand.get("width_frac", 0.30)) * W)))
+        th = max(1, int(round(tw * him.height / max(1, him.width))))
+        him = him.resize((tw, th), Image.LANCZOS)
+        aa = np.asarray(him)[:, :, 3]
+        ys, xs = np.where(aa > 60)
+        if len(xs):
+            i = int(np.argmin(xs.astype(np.int32) + ys.astype(np.int32)))
+            tipx, tipy = int(xs[i]), int(ys[i])
+        else:
+            tipx, tipy = 0, 0
+        if isinstance(hand.get("tip"), (list, tuple)) and len(hand["tip"]) == 2:
+            tipx, tipy = int(hand["tip"][0]), int(hand["tip"][1])
+        _HAND_CACHE[key] = (him, tipx, tipy)
+    return _HAND_CACHE[key]
+
+
+_WRITE_FONTS: dict = {}
+_ASSETS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "assets")
+
+
+def _write_font(size):
+    size = int(size)
+    if size not in _WRITE_FONTS:
+        try:
+            _WRITE_FONTS[size] = ImageFont.truetype(
+                os.path.join(_ASSETS_DIR, "fonts", "PermanentMarker-Regular.ttf"), size)
+        except Exception:
+            _WRITE_FONTS[size] = ImageFont.truetype(DEFAULT_FONT_BOLD, size)
+    return _WRITE_FONTS[size]
+
+
+
 def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
     """Render one frame of a prepared scene at local time `lt` (seconds).
 
-    Long-canvas scenes draw on a widened canvas (canvas_w) and crop a WxH viewport at the
-    camera position (pan keyframes); titles/ops stay fixed to the viewport.
+    Presentation modes per element (user 2026-12-19, varied like the reference):
+      draw  — realistic hand with marker traces the ink, then colour snap (default)
+      plain — element appears directly (instant, full colour)
+      fade  — element fades in over ~0.5 s
+    Text ops with "write": true are written with the marker hand + handwriting font.
     """
     canvas_w = max(int(W), int(round(float(sc.get("canvas_w") or W))))
     out = base_frame(style, canvas_w, H).copy()
@@ -524,6 +622,19 @@ def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
         h, w = a["h"], a["w"]
         fg = a["fg"]
         sub = out[oy:oy + h, ox:ox + w]
+        mode = str(m.get("mode") or "draw")
+        if mode == "plain":
+            sub[fg] = a["final"][fg]
+            continue
+        if mode == "fade":
+            dur = max(0.25, float(m.get("fade_dur") or 0.55))
+            q = min(1.0, max(0.0, (lt - m["t0"]) / dur))
+            if q >= 1.0:
+                sub[fg] = a["final"][fg]
+            else:
+                blend = sub.astype(np.float32) * (1.0 - q) + a["final"].astype(np.float32) * q
+                sub[fg] = blend[fg].astype(np.uint8)
+            continue
         col_t = sc.get("group_color_time") or m["t_col"]
         if lt < m["t_bold"]:
             p = (lt - m["t0"]) / m["draw"]
@@ -543,21 +654,46 @@ def render_scene_frame(sc, lt, style, fonts, W=1920, H=1080):
     if canvas_w > W or cam_x > 0:
         img = img.crop((cam_x, 0, cam_x + W, H))
     d = ImageDraw.Draw(img)
+    write_pen = None
     for op in sc.get("ops", []):
         if op["kind"] == "box" and lt >= op["t"]:
             d.rectangle([op["x0"], op["y0"], op["x1"], op["y1"]],
                         fill=op["fill"], outline=op["outline"], width=5)
         elif op["kind"] == "text" and lt >= op["t0"]:
-            s = op["s"]
-            if not op.get("instant"):
-                fr = min(1.0, (lt - op["t0"]) / max(1e-6, op["t1"] - op["t0"]))
-                s = s[:int(round(len(s) * fr))]
-                if not s:
-                    continue
-            d.text((op["x"], op["y"]), s, font=fonts.get(op["size"], op["bold"]),
-                   fill=tuple(op["color"]), anchor=op["anchor"])
-    if pen is not None:
-        draw_pen(img, pen[0] - cam_x, pen[1], style["pen"])
+            s_full = op["s"]
+            if op.get("write"):
+                fr = min(1.0, (lt - op["t0"]) / max(0.2, op["t1"] - op["t0"]))
+                n = max(1, int(round(len(s_full) * fr)))
+                s_part = s_full[:n]
+                font = _write_font(op["size"])
+                d.text((op["x"], op["y"]), s_part, font=font, fill=tuple(op["color"]), anchor=op["anchor"])
+                if fr < 1.0:
+                    total_w = font.getlength(s_full)
+                    part_w = font.getlength(s_part)
+                    x0 = op["x"] - total_w / 2.0 if op["anchor"] == "mm" else op["x"]
+                    write_pen = (x0 + part_w, op["y"] + op["size"] * 0.28)
+            else:
+                s_part = s_full
+                if not op.get("instant"):
+                    fr = min(1.0, (lt - op["t0"]) / max(1e-6, op["t1"] - op["t0"]))
+                    s_part = s_part[:int(round(len(s_part) * fr))]
+                    if not s_part:
+                        continue
+                d.text((op["x"], op["y"]), s_part, font=fonts.get(op["size"], op["bold"]),
+                       fill=tuple(op["color"]), anchor=op["anchor"])
+    hand = style.get("hand")
+    if write_pen is not None:
+        if isinstance(hand, dict) and hand.get("path"):
+            him2, tipx, tipy = _hand_image(hand, W)
+            img.paste(him2, (int(round(write_pen[0] - tipx)), int(round(write_pen[1] - tipy))), him2)
+        else:
+            draw_pen(img, write_pen[0], write_pen[1], style["pen"])
+    elif pen is not None:
+        if isinstance(hand, dict) and hand.get("path"):
+            him, tipx, tipy = _hand_image(hand, W)
+            img.paste(him, (int(round(pen[0] - cam_x - tipx)), int(round(pen[1] - tipy))), him)
+        else:
+            draw_pen(img, pen[0] - cam_x, pen[1], style["pen"])
     return img
 
 
@@ -626,6 +762,14 @@ def transition_frame(prev_img, next_img, kind, p, W, H, bg):
     e = p * p * (3.0 - 2.0 * p)
     if kind in ("fade", "fade_in", "fade_out"):
         return Image.blend(prev_img, next_img, e)
+    if kind in ("pan", "camera_pan", "track"):
+        # One continuous big whiteboard: slide the camera across the seam so the frame
+        # momentarily shows the right part of the previous board + the left part of the next.
+        canvas = Image.new("RGB", (W * 2, H), bg)
+        canvas.paste(prev_img, (0, 0))
+        canvas.paste(next_img, (W, 0))
+        x = int(round(e * W))
+        return canvas.crop((x, 0, x + W, H))
     base = Image.new("RGB", (W, H), bg)
     if kind in ("zoom_fade", "zoom"):
         z = 1.0 + 0.06 * e
@@ -683,6 +827,28 @@ def render_video(scenes, out_path, audio_path=None, style=None, fonts=None, W=19
     si = 0
     base_blank = None
     bg = tuple(style["palette"]["bg"])
+    # Hold the previous board's finished frame until the next board's first element
+    # actually starts drawing (no empty-board flash between scenes). Audio timing is
+    # untouched: the new board simply enters at local time = its first-element start.
+    holds: list[float] = []
+    for k, sc in enumerate(scenes):
+        prepared = sc.get("prepared") or []
+        if prepared:
+            el_starts = [float(m.get("t0", 0.0)) for m in prepared]
+        else:
+            el_starts = [float(tup[4]) for tup in (sc.get("mods") or []) if len(tup) > 4]
+        first_el = min(el_starts) if el_starts else 0.0
+        hold = max(0.0, first_el) if k > 0 else 0.0
+        hold = min(hold, max(0.0, float(sc["dur"]) - 0.5))
+        holds.append(hold)
+
+    def board_at(k: int, lt: float):
+        if lt < 0:
+            lt = 0.0
+        if lt > scenes[k]["dur"]:
+            lt = scenes[k]["dur"]
+        return render_scene_frame(scenes[k], lt, style, fonts, W, H)
+
     for fi in range(n):
         t = fi / FPS
         tr_im = None
@@ -691,34 +857,32 @@ def render_video(scenes, out_path, audio_path=None, style=None, fonts=None, W=19
             if not tr:
                 continue
             tdur = max(0.2, float(tr.get("dur", 0.75)))
-            b = starts[k] + scenes[k]["dur"]
+            b = starts[k + 1] + holds[k + 1]     # visual switch point of the next board
             a0 = b - tdur * 0.5
             if a0 <= t < b + tdur * 0.5:
                 p_frac = (t - a0) / tdur
                 prev_im = prev_final_cache.get(k)
                 if prev_im is None:
-                    prev_im = render_scene_frame(scenes[k], scenes[k]["dur"], style, fonts, W, H)
+                    prev_im = board_at(k, scenes[k]["dur"])
                     prev_final_cache[k] = prev_im
                 nlt = t - starts[k + 1]
-                if nlt < 0:
-                    if base_blank is None:
-                        base_blank = Image.fromarray(base_frame(style, W, H))
-                    next_im = base_blank
-                else:
-                    next_im = render_scene_frame(scenes[k + 1], min(nlt, scenes[k + 1]["dur"]), style, fonts, W, H)
+                if nlt < holds[k + 1]:
+                    nlt = holds[k + 1]
+                next_im = board_at(k + 1, min(nlt, scenes[k + 1]["dur"]))
                 tr_im = transition_frame(prev_im, next_im, str(tr.get("type") or "fade"), p_frac, W, H, bg)
                 break
         if tr_im is not None:
             im = tr_im
         else:
-            while si < len(scenes) - 1 and t >= starts[si] + scenes[si]["dur"] + gap:
+            while si < len(scenes) - 1 and t >= starts[si + 1] + holds[si + 1]:
                 si += 1
-            lt = t - starts[si]
-            if lt < 0:
+            vis_start = starts[si] + holds[si]
+            if t < vis_start:
                 if base_blank is None:
                     base_blank = Image.fromarray(base_frame(style, W, H))
                 im = base_blank
             else:
+                lt = t - starts[si]
                 if lt > scenes[si]["dur"]:
                     lt = scenes[si]["dur"]
                 im = render_scene_frame(scenes[si], lt, style, fonts, W, H)

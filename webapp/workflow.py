@@ -16,6 +16,7 @@ import threading
 import time
 import uuid
 import wave
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -158,15 +159,82 @@ def _today() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
+def _news_query(seed: str) -> str:
+    """Short Google News query derived from a long editor seed."""
+    text = re.split(r"\s*[—–]\s*|\s+\(|\s+-\s+", str(seed or ""))[0]
+    text = re.sub(r"\b(why|how|what|when|where|which|who|the|a|an|is|are|does|do|matters?|explained?|explain|timely|english|current[- ]affairs|whiteboard|explainer|video)\b", " ", text, flags=re.I)
+    words = re.findall(r"[A-Za-z0-9']+", text)
+    return " ".join(words[:7])
+
+
+def _news_headlines(query: str, limit: int = 6) -> list[dict[str, str]]:
+    """Recent headlines via Google News RSS (timely context only; never copy text)."""
+    from urllib.parse import quote_plus
+    q = str(query or "").strip()
+    if not q or q.startswith("(no specific"):
+        q = "top world news"
+    url = f"https://news.google.com/rss/search?q={quote_plus(q + ' when:14d')}&hl=en-US&gl=US&ceid=US:en"
+    try:
+        r = httpx.get(url, headers={"User-Agent": "Mozilla/5.0 EnglishWhiteboardWorkflow/1.0"}, timeout=25)
+        r.raise_for_status()
+        root = ET.fromstring(r.content)
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[dict[str, str]] = []
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        if not title:
+            continue
+        src_el = item.find("source")
+        src = (src_el.text or "").strip() if src_el is not None else ""
+        pub = (item.findtext("pubDate") or "").strip()
+        out.append({"title": title, "source": src, "date": pub[:16], "link": (item.findtext("link") or "").strip()})
+        if len(out) >= limit:
+            break
+    words = q.split()
+    if not out and len(words) > 3:
+        shorter = quote_plus(" ".join(words[:3]) + " when:30d")
+        try:
+            r2 = httpx.get(f"https://news.google.com/rss/search?q={shorter}&hl=en-US&gl=US&ceid=US:en",
+                           headers={"User-Agent": "Mozilla/5.0 EnglishWhiteboardWorkflow/1.0"}, timeout=25)
+            r2.raise_for_status()
+            root2 = ET.fromstring(r2.content)
+            for item in root2.iter("item"):
+                title = (item.findtext("title") or "").strip()
+                if not title:
+                    continue
+                src_el = item.find("source")
+                out.append({"title": title, "source": (src_el.text or "").strip() if src_el is not None else "",
+                            "date": (item.findtext("pubDate") or "").strip()[:16],
+                            "link": (item.findtext("link") or "").strip()})
+                if len(out) >= limit:
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _news_block_for(heads: list[dict[str, str]]) -> str:
+    if not heads:
+        return "(no fresh headlines available — do not fabricate a specific date; use a clear recent timeframe or well-known facts only)"
+    lines = ["Recent headlines (Google News RSS, past 14 days; use only as timely context, rewrite in your own words, never copy verbatim):"]
+    for h in heads:
+        lines.append(f"- {h.get('title','')} ({h.get('source','')}, {h.get('date','')})")
+    return "\n".join(lines)
+
+
 TOPIC_PROMPT = """You are the story editor for an English-language YouTube whiteboard-explainer channel about geopolitics, economics and history (8-12 minute videos, calm factual explainer narration, no face camera).
 Today is {today}.
 Editor's direction: {seed}
 {reference_block}
+{news_block}
 
 Propose 4 distinct video topics. Prefer a current news peg tied to an evergreen question people actually search. Ground them in well-known facts; never invent statistics.
 Return ONLY a JSON array of 4 objects, each with exactly these keys:
 - "title": English working title, under 60 characters, natural and curiosity-driven, primary search keyword up front
 - "hook": English opening hook (1-2 sentences, starts directly inside the story, no channel greeting)
+- "news_peg": REQUIRED whenever a supplied headline is relevant: 1-2 English sentences naming the concrete recent real-world event (who / what / when, with a date or clear recent timeframe) that makes this topic timely right now, anchored on that headline; never invent dates, numbers or quotes; "" only if none of the supplied headlines relates to the topic
+- "news_sources": array of 0-2 headline titles/sources from the list below backing the news peg (empty array if none)
 - "summary_zh": 1-2 Chinese sentences explaining the angle and why viewers would click
 - "search_keyword": the main phrase viewers would type into YouTube or Google
 - "risk": short Chinese note on copyright / fact-check / sensitivity risk, or "低"
@@ -176,18 +244,21 @@ SCRIPT_PROMPT = """You are writing the narration script for an English YouTube w
 Topic: {title}
 Angle: {summary_zh}
 Suggested hook: {hook}
+News context for the opening:
+{news_block}
 
 Write a 1200-1700 word narration for an 8-11 minute video, in plain spoken English (short sentences, contractions fine, explain jargon in a few words).
 Return ONLY a JSON object with exactly these keys:
-"hooks": array of 3 alternative opening hooks (1-2 sentences each, English); the strongest one should also start your script;
-"paragraphs": array of 8-14 objects, each {{"text": "narration paragraph in English, 80-160 words", "whiteboard": "short English note: what the whiteboard illustration for this beat shows", "material": "empty string, OR a concrete real-material need for this beat, e.g. 'satellite photo of the Strait of Hormuz' / 'photo of a container ship' / 'reaction meme: shocked face'. At most 4 non-empty material needs in the whole script."}};
+"hooks": array of 3 alternative opening hooks (1-2 sentences each, English); the strongest one should also open your script and lead into the news peg;
+"paragraphs": array of 8-14 objects, each {{"text": "narration paragraph in English, 80-160 words", "whiteboard": "short English note: what the whiteboard illustration for this beat shows", "material": "empty string, OR a concrete material need for this beat. At most 4 non-empty material needs in the whole script, and include at least 1 real photo need ('photo: ...', e.g. 'photo: satellite image of the Strait of Hormuz' / 'photo: commercial oil tanker') and at least 1 reaction meme at a key or punchline beat ('reaction meme: <short reaction description>', e.g. 'reaction meme: shocked traders' / 'reaction meme: pain at the gas pump')."}};
 "sources": array of 2-4 source or fact-check pointers (English);
 "title": final working title (English, under 60 characters).
 
 Rules:
 - The "text" paragraphs must read continuously when joined (no headings, no bullets, no stage directions inside text).
+- Opening: NO self-introduction, NO channel greeting, NO "Hi/Hello everyone" or "I'm Kai" line — the first paragraph starts immediately with the story hook and a brief factual news peg (2-3 sentences): the concrete recent event (who/what/when, with date or clear recent timeframe, one grounded detail) from the news context above — then turn from that event into the bigger question and explain. Never open cold mid-explanation with no factual grounding, and never invent dates, numbers or quotes; if no reliable fresh news is supplied, use a clearly-framed recent timeframe on well-established facts.
 - Use only well-established facts. Never invent precise statistics, dates or quotes; when unsure, phrase qualitatively or omit.
-- End with a short calm takeaway and a light sign-off line ("I'm Kai." or similar) — no long outro.
+- End with a short calm takeaway and a light sign-off that (a) ties the channel brand to the host name and (b) invites viewers to share their own take in the comments, e.g. "That's my take. I'm Kai — what's your take? Leave it in the comments, and see you in the next one." (may vary slightly; keep it 1-2 short sentences, no long outro).
 - The first paragraph must be the chosen hook (start inside the story).
 """
 
@@ -218,7 +289,9 @@ def _run_topic(wid: str) -> None:
         if ref.get("status") == "done" and ref.get("digest"):
             ref_block = ("Reference-video breakdown from rea-video (use its structure, pacing and angle as INSPIRATION for ORIGINAL topics; never copy its titles or script):\n"
                          + str(ref["digest"])[:4000])
-        data = _llm_json(TOPIC_PROMPT.format(today=_today(), seed=seed, reference_block=ref_block))
+        heads = _news_headlines(_news_query(seed) or seed, 6)
+        data = _llm_json(TOPIC_PROMPT.format(today=_today(), seed=seed, reference_block=ref_block,
+                                             news_block=_news_block_for(heads)))
         if isinstance(data, dict):
             data = data.get("topics") or data.get("items") or []
         if not isinstance(data, list) or not data:
@@ -230,6 +303,8 @@ def _run_topic(wid: str) -> None:
             topics.append({
                 "title": str(item.get("title") or "").strip()[:120],
                 "hook": str(item.get("hook") or "").strip(),
+                "news_peg": str(item.get("news_peg") or "").strip(),
+                "news_sources": [str(x).strip() for x in (item.get("news_sources") or []) if str(x).strip()][:2],
                 "summary_zh": str(item.get("summary_zh") or "").strip(),
                 "search_keyword": str(item.get("search_keyword") or "").strip(),
                 "risk": str(item.get("risk") or "").strip(),
@@ -270,7 +345,7 @@ def _set_topic(wid: str, title: str, hook: str = "") -> dict[str, Any]:
         raise HTTPException(400, "选题标题不能为空")
 
     def fn(wf: dict[str, Any]) -> None:
-        wf["topic"] = {"title": title, "hook": hook.strip(), "summary_zh": "", "search_keyword": "", "risk": ""}
+        wf["topic"] = {"title": title, "hook": hook.strip(), "news_peg": "", "news_sources": [], "summary_zh": "", "search_keyword": "", "risk": ""}
         wf["topic_index"] = None
         wf["title"] = title
         wf["steps"]["topic"].update(status="done", message="使用自定义选题", updated_at=_now())
@@ -292,10 +367,19 @@ def _run_script(wid: str) -> None:
         if not topic:
             wf["topic"] = {"title": wf.get("title") or wf.get("seed", "")[:80], "hook": "", "summary_zh": ""}
             topic = wf["topic"]
+        news_peg = str(topic.get("news_peg") or "").strip()
+        news_sources = [str(x) for x in (topic.get("news_sources") or []) if str(x).strip()]
+        if news_peg:
+            news_block = "Topic news peg (use it to open the script):\n- " + news_peg
+            if news_sources:
+                news_block += "\nSupporting headline(s): " + "; ".join(news_sources[:2])
+        else:
+            news_block = _news_block_for(_news_headlines(_news_query(str(topic.get("title") or "")) or str(topic.get("title") or ""), 5))
         prompt = SCRIPT_PROMPT.format(
             title=topic.get("title", ""),
             summary_zh=topic.get("summary_zh", ""),
             hook=topic.get("hook", ""),
+            news_block=news_block,
         )
         data = _llm_json(prompt)
         if not isinstance(data, dict):
@@ -392,6 +476,80 @@ def _search_openverse(query: str, limit: int = 3) -> list[dict[str, Any]]:
     return out
 
 
+_IMGFLIP_CACHE: dict[str, Any] = {"at": 0.0, "memes": []}
+
+
+def _imgflip_memes() -> list[dict[str, Any]]:
+    now = time.time()
+    if _IMGFLIP_CACHE["memes"] and now - float(_IMGFLIP_CACHE["at"]) < 3600:
+        return list(_IMGFLIP_CACHE["memes"])
+    r = httpx.get("https://api.imgflip.com/get_memes",
+                  headers={"User-Agent": "EnglishWhiteboardWorkflow/1.0 (local research tool)"}, timeout=30)
+    r.raise_for_status()
+    memes = ((r.json().get("data") or {}).get("memes") or [])
+    memes = [m for m in memes if m.get("name") and m.get("url")]
+    _IMGFLIP_CACHE.update(at=now, memes=memes)
+    return list(memes)
+
+
+def _search_imgflip(need: str, limit: int = 3) -> list[dict[str, Any]]:
+    memes = _imgflip_memes()
+    if not memes:
+        return []
+    names = [str(m["name"]) for m in memes]
+    picked: list[str] = []
+    try:
+        prompt = (
+            "Choose reaction-meme templates for an English current-affairs whiteboard video beat.\n"
+            f"Beat's reaction need: {need}\n"
+            "Available imgflip template names:\n" + ", ".join(names) + "\n\n"
+            "Pick up to 3 template names that best express this reaction genuinely and read clearly for an international news audience "
+            "(prefer well-known, instantly readable memes; no offensive/NSFW picks). "
+            'Return ONLY JSON: {"names": ["..."]}'
+        )
+        data = _llm_json(prompt)
+        if isinstance(data, dict):
+            cand = data.get("names") or data.get("templates") or []
+            if isinstance(cand, str):
+                cand = [cand]
+            if isinstance(cand, list):
+                for name in cand:
+                    name = str(name).strip()
+                    if name in names and name not in picked:
+                        picked.append(name)
+    except Exception:  # noqa: BLE001
+        picked = []
+    if len(picked) < limit:
+        tokens = [t for t in re.findall(r"[a-z]+", str(need).lower()) if len(t) > 2]
+        scored = []
+        for name in names:
+            ln = name.lower()
+            score = sum(2 if t in ln else 0 for t in tokens)
+            if score > 0:
+                scored.append((score, name))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        for _, name in scored:
+            if name not in picked:
+                picked.append(name)
+            if len(picked) >= limit:
+                break
+    out: list[dict[str, Any]] = []
+    by_name = {str(m["name"]): m for m in memes}
+    for name in picked[:limit]:
+        m = by_name.get(name)
+        if not m:
+            continue
+        out.append({
+            "title": name,
+            "thumb": str(m.get("url") or ""),
+            "descurl": f"https://imgflip.com/meme/{m.get('id', '')}",
+            "license": "imgflip meme template (editorial/commentary use; check underlying rights)",
+            "artist": "imgflip",
+            "origin": "imgflip",
+        })
+    return out
+
+
 def _search_commons(query: str, limit: int = 3) -> list[dict[str, Any]]:
     params = {
         "action": "query",
@@ -441,16 +599,23 @@ def _run_materials(wid: str) -> None:
             need = str(para.get("material") or "").strip()
             if not need:
                 continue
-            query = need
-            m = re.match(r"(?:reaction )?meme[:\s]*(.*)", query, flags=re.I)
-            if m:
-                query = (m.group(1) or "").strip() or need
+            meme_match = re.match(r"(?:reaction\s+)?meme\s*[:：]?\s*(.*)", need, flags=re.I)
+            is_meme = bool(meme_match)
+            query = (meme_match.group(1) if meme_match else need).strip() or need
             query = re.sub(r"[（）()\[\]]", " ", query).strip()
             results: list[dict[str, Any]] = []
-            try:
-                results = _search_openverse(query, limit=3)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"第 {pi + 1} 段 Openverse 搜索失败：{str(exc)[:120]}")
+            if is_meme:
+                try:
+                    results = _search_imgflip(need, limit=3)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"第 {pi + 1} 段表情包搜索失败：{str(exc)[:120]}")
+                if not results:
+                    query = re.sub(r"^(?:reaction\s+)?meme\s*[:：]?\s*", "", query, flags=re.I).strip() or "reaction"
+            if not results:
+                try:
+                    results = _search_openverse(query, limit=3)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"第 {pi + 1} 段 Openverse 搜索失败：{str(exc)[:120]}")
             if not results:
                 try:
                     results = _search_commons(query, limit=3)
@@ -460,7 +625,10 @@ def _run_materials(wid: str) -> None:
             for res in results:
                 seq += 1
                 cid = f"m{seq:02d}"
-                ext = ".jpg"
+                from urllib.parse import urlparse
+                ext = Path(urlparse(str(res.get("thumb") or "")).path).suffix.lower()
+                if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+                    ext = ".jpg"
                 path = wf_dir / "materials" / f"{cid}{ext}"
                 try:
                     resp = httpx.get(res["thumb"], headers={"User-Agent": "EnglishWhiteboardWorkflow/1.0 (local research tool)"}, timeout=60, follow_redirects=True)
@@ -481,6 +649,7 @@ def _run_materials(wid: str) -> None:
                     "artist": res.get("artist", ""),
                     "selected": False,
                     "origin": res.get("origin", "wikimedia"),
+                    "kind": "meme" if (is_meme or res.get("origin") == "imgflip") else "photo",
                 })
         with _LOCK:
             w = _load(wid)
@@ -569,7 +738,6 @@ def _submit_job(wid: str) -> str:
     script_text = str(wf.get("script_text") or "").strip()
     if len(script_text) < 200:
         raise RuntimeError("脚本为空或过短")
-    ref = _ensure_reference_wav()
     form = {
         "copy": script_text,
         "style": "极简细线平涂",
@@ -577,27 +745,81 @@ def _submit_job(wid: str) -> str:
         "scenes_per_image": "1",
         "task_name": str(wf.get("title") or "English whiteboard")[:60],
         "pen_text": "",
-        "include_key_text": "true",
+        "include_key_text": "false",
         "include_subtitles": "true",
         "stroke_detail": "light",
         "render_mode": "elements",
         "color_mode": "element",
         "reference_mode": "standard",
+        # 2026-12-20: must pass the selected Pocket Take voice; previously the workflow
+        # uploaded a silent reference wav and edge mode fell back to Andrew's voice.
+        "voice_id": "3f2752da9744",
     }
-    with ref.open("rb") as fh:
-        resp = httpx.post(
-            f"{API_BASE}/api/jobs",
-            data=form,
-            files={"reference": ("reference.wav", fh.read(), "audio/wav")},
-            timeout=120,
-        )
+    resp = httpx.post(f"{API_BASE}/api/jobs", data=form, timeout=120)
     if resp.is_error:
         raise RuntimeError(f"提交白板任务失败：{resp.status_code} {resp.text[:300]}")
     data = resp.json()
     job_id = str(data.get("id") or "")
     if not job_id:
         raise RuntimeError("白板任务没有返回 id")
+    _copy_materials_to_job(wid, job_id)
     return job_id
+
+
+_PERSON_PHOTO_WORDS = re.compile(
+    r"\b(portrait|headshot|photo of|picture of|president|prime minister|minister|chancellor|leader|chairman|chair|ceo|king|queen|prince|princess|senator|governor|mayor|official|spokesperson|spokesman|spokeswoman|diplomat|general|politician|economist|founder|trump|biden|powell|putin|xi jinping|zelensky|modi|netanyahu|khamenei|macron|erdogan|mbs|salman)\b",
+    flags=re.I,
+)
+_NON_PERSON_PHOTO = re.compile(r"\b(satellite|tanker|ship|vessel|port|harbou?r|strait|map|pipeline|refinery|rig|barrel|chart|building|street|landscape|city)\b", flags=re.I)
+
+
+def _material_wants_hand(need: str, title: str) -> bool:
+    """Real hand placing only for photos of important people (2026-12-19 user)."""
+    need_s = str(need or "")
+    if not re.search(r"photo|picture|portrait|headshot|image", need_s, flags=re.I):
+        return False
+    text = f"{need_s} {title or ''}"
+    if _NON_PERSON_PHOTO.search(need_s) and not re.search(r"\b(president|minister|leader|chairman|ceo|king|queen|senator|governor|mayor|official)\b", need_s, flags=re.I):
+        return False
+    return bool(_PERSON_PHOTO_WORDS.search(text))
+
+
+def _copy_materials_to_job(wid: str, job_id: str) -> None:
+    """Selected workflow materials travel with the job so re-render/revoice keep them."""
+    wf = _load(wid)
+    wf_dir = _wf_dir(wid)
+    paras = (wf.get("script") or {}).get("paragraphs") or []
+    selected = [m for m in (wf.get("materials") or []) if m.get("selected")]
+    job_dir = JOBS_DIR / job_id
+    if not job_dir.is_dir():
+        return
+    mat_dir = job_dir / "materials"
+    specs: list[dict[str, Any]] = []
+    for m in selected:
+        src = wf_dir / str(m.get("file") or "")
+        if not src.is_file():
+            continue
+        mat_dir.mkdir(parents=True, exist_ok=True)
+        dst = mat_dir / src.name
+        try:
+            shutil.copy2(src, dst)
+        except OSError:
+            continue
+        pi = max(0, min(len(paras) - 1, int(m.get("para") or 0))) if paras else 0
+        text = str((paras[pi] if paras else {}).get("text") or "")
+        quote = " ".join(text.split()[:10])
+        need = str(m.get("need") or "")
+        title = str(m.get("title") or "")
+        kind = "meme" if (m.get("kind") == "meme" or m.get("origin") == "imgflip" or re.match(r"(?:reaction\s+)?meme", need, flags=re.I)) else "photo"
+        use_hand = bool(m.get("use_hand")) or (kind == "photo" and _material_wants_hand(need, title))
+        specs.append({
+            "file": f"materials/{dst.name}", "kind": kind, "need": need,
+            "title": title, "license": str(m.get("license") or ""),
+            "source_url": str(m.get("source_url") or ""), "para": pi, "quote": quote,
+            "use_hand": use_hand,
+        })
+    (job_dir / "materials_overlay.json").write_text(
+        json.dumps(specs, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def _run_storyboard(wid: str) -> None:
@@ -854,11 +1076,19 @@ def _finalize_job(wid: str, job_id: str) -> None:
         # overlays
         final_path = wf_dir / "final.mp4"
         overlays: list[dict[str, Any]] = []
-        try:
-            overlays = _apply_material_overlays(wid, raw_path, final_path)
-        except Exception as exc:  # noqa: BLE001
+        job_marker = JOBS_DIR / job_id / "materials_applied.json"
+        if job_marker.is_file():
             shutil.copyfile(raw_path, final_path)
-            _update(wid, lambda w: _log(w, "storyboard", f"素材叠加失败，使用原始成片：{exc}"))
+            try:
+                overlays = list(json.loads(job_marker.read_text(encoding="utf-8")).get("applied") or [])
+            except (OSError, json.JSONDecodeError):
+                overlays = []
+        else:
+            try:
+                overlays = _apply_material_overlays(wid, raw_path, final_path)
+            except Exception as exc:  # noqa: BLE001
+                shutil.copyfile(raw_path, final_path)
+                _update(wid, lambda w: _log(w, "storyboard", f"素材叠加失败，使用原始成片：{exc}"))
         # qc sheet
         qc_path = wf_dir / "qc_sheet.jpg"
         try:

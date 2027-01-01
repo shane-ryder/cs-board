@@ -88,9 +88,11 @@ def main() -> int:
             tup = (str(img), float(m["cx"]), float(m["cy"]), int(m["w"]), float(m.get("start", 0.0)))
             lw = m.get("line_weight")
             lw_i = int(lw) if isinstance(lw, (int, float)) or (isinstance(lw, str) and lw.strip().isdigit()) else 1
-            if m.get("maxdraw") is not None or lw_i != 1:
+            is_person = bool(m.get("person"))
+            mode = str(m.get("mode") or "draw")
+            if m.get("maxdraw") is not None or lw_i != 1 or is_person or mode != "draw":
                 md = float(m["maxdraw"]) if m.get("maxdraw") is not None else 6.0
-                tup = (*tup, md, lw_i)
+                tup = (*tup, md, lw_i, is_person, mode)
             mods.append(tup)
         ops = []
         for op in sc.get("ops") or []:
@@ -105,6 +107,10 @@ def main() -> int:
     if not scenes:
         raise RuntimeError("modules plan contains no scenes")
 
+    if str(plan.get("style")) == "fine_ink_flat":
+        hand_path = ROOT / "assets" / "real-hand-marker.png"
+        if hand_path.is_file():
+            style["hand"] = {"path": str(hand_path), "width_frac": 0.30}
     line_detail = str(plan.get("line_detail") or "detailed")
     ink_preview = str(plan.get("ink_preview") or "skeleton")
     engine.prepare_scenes(scenes, style, W=W, H=H, speed=float(plan.get("speed", 1400.0)), detail=line_detail, ink_preview=ink_preview)

@@ -429,8 +429,8 @@ export default function WorkflowPage() {
     <main className={styles.page}>
       <header className={styles.topbar}>
         <div>
-          <p className={styles.eyebrow}>JUST KAI · ENGLISH WHITEBOARD WORKFLOW</p>
-          <h1>英文时政视频工作流</h1>
+          <p className={styles.eyebrow}>POCKET TAKE · ENGLISH WHITEBOARD WORKFLOW</p>
+          <h1>Pocket Take · 英文时政视频工作流</h1>
         </div>
         <a className={styles.brandLink} href="/">← 返回白板工坊</a>
       </header>

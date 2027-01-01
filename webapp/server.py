@@ -7,6 +7,7 @@ import math
 import mimetypes
 import os
 import queue
+import random
 import re
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ from typing import Any
 
 import httpx
 import yaml
+from webapp.material_overlays import apply_material_overlays  # noqa: E402
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -74,6 +76,7 @@ DEFAULT_CONFIG = {
     "tts_repetition_penalty": 10.0,
     "tts_max_mel_tokens": 1500,
     "tts_max_text_tokens_per_segment": 120,
+    "tts_target_wpm": 0.0,
     "output_dir": "",
 }
 
@@ -809,13 +812,14 @@ Narration (<total {duration:.1f}s>):
 Design the visuals like a sparse, long-hold whiteboard explainer (reference rhythm):
 - Divide the narration into FEW, LONG visual CONTEXT boards. For a 30-60 second narration use only 2-3 contexts total; each context usually covers 2-5 consecutive sentences (roughly 12-25 seconds). NEVER make one context per sentence.
 - A context is one coherent chapter/theme shown on one continuous whiteboard. Keep the same context while the narration explains, gives examples or details of the same theme; open a new context only at a real chapter/topic change. Contexts cover the whole narration in spoken order; each next context's start_quote is an EXACT VERBATIM substring from the narration (prefer the first words of the sentence where the new chapter begins). The first context starts with the very first words of the narration.
-- Each context has only 2-4 elements total (maximum 5), shown as one growing board. One element = one visual group (may combine a subject and its closely related objects, e.g. a tax office with a large coin pile). Count is driven by the narration: 1-2 if it only needs one main visual, 2-4 for a clear progression. Do NOT give an element for every sentence and NEVER pad to 3. Most sentences add nothing new.
+- Each context has as many elements as the narration truly needs — usually only 1–2; use 3 only when the narration truly needs a third distinct visual, and 4–5 almost never; NEVER a fixed quota and never pad. Fewer, larger, simpler elements usually read better: if one big subject tells the beat, use 1; otherwise add each new visual only when the narration introduces it. Each element must be ONE single simple scene/subject: keep it simple and bold — ONE main subject doing ONE clear action with at most one prop; no "A with B and C" chains, no crowds, no busy scenes; NO multi-panel layouts, NO flow diagrams, NO arrow chains, NO sequences of mini cards. If the narration describes a multi-step chain (A → B → C), pick ONE strong symbolic object/action instead of drawing every step.
 - Add a new element only when the narration first mentions a CONCRETE object, number, tax/example or a clear visual turn — then that icon stays on the board for all following explanations. Do not invent objects the narration does not call for.
 - Space the element triggers: leave a real dwell between elements — in a 30-60 second narration, trigger spacing should normally be 4-8 seconds (at least 3 seconds apart); never place two distinct elements within 3 seconds. If the narration lists several items in one breath, combine them into ONE compound element (e.g. "five coloured tax-period blocks in a row") instead of many elements.
 - Each element is an object: {{"prompt": "<isolated concrete drawable English element, subject + action/objects, no text/numbers/letters/signs/scenery>", "trigger_quote": "<EXACT VERBATIM phrase of 2-10 words from inside this context's narration, spoken when this element should start being drawn>"}}.
 - trigger_quote must be an exact substring of the narration within this context (at/after start_quote and before the next context's start_quote); list elements in nondecreasing trigger order.
 - Elements describe visible objects/actions only: never ask the image to print words/numbers/signs, never invent numbers/years/chart values. No scenery/background/ground line.
 - {people_rule}
+- Opening rule: there is NO greeting or self-introduction — the narration begins straight with the news event. In the FIRST context do NOT draw the host Kai, a presenter or any waving/hello figure; start directly with the topic's first concrete factual object/visual and trigger it immediately.
 - key_text: short English on-screen keyword phrase (2-5 words, <=26 characters, no punctuation) summarizing the context.
 - context: one English sentence describing the whole visual context.
 - line_weight: "fine" | "normal" | "bold" chosen from the CONTEXT's tone/importance: quiet background or supporting detail = fine; ordinary explanation/data = normal; the core statement, turning point, contrast, warning or urgency = bold. Vary it across contexts — do not make every context normal or bold; bold is for emphasis, fine for calmer passages.
@@ -831,13 +835,14 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
 按“白板停留久、视觉变化少”的参考节奏设计画面：
 - 把旁白分成**少而长的语境白板（context）**：30～60 秒的旁白只做 2～3 个语境板，每块通常承载 2～5 个连续句子（约 12～25 秒）。绝不按每句一幕来切。
 - 一个语境段=一个完整章节/主题，画在同一块连续白板上。旁白在解释同一主题、举例、补充细节时保持同一块板；只有真的换章节/话题时才开新语境。语境段按口播顺序完整覆盖旁白；后续段的 start_quote 必须是旁白逐字原文（最好从新章节那句话开头起），第一段从旁白第一个字开始。
-- 每块板总共只放 2～4 个元素（最多 5 个），像图标逐步累积。每个元素=一组画面（可以是一个主体加上与它紧密相关的一组物件，如“税务局+大堆税币”）。数量由叙事决定：只讲一个主体就 1～2 个，有推进用 2～4 个；**不要每句配一个，也不要凑满 3 个**，大多数句子不新增元素。
+- 每块板的元素数量按叙事需要决定——通常只放 1～2 个；确实需要第三个独立视觉时才用 3 个，4～5 个几乎不用；**绝不设固定数量、绝不凑数**。通常更少、更大、更简单的元素更好读：一个大主体讲得清就用 1 个，有新东西才加。每个元素必须是单一简单主体/场景：画面要简单醒目——一个主体做一个动作，最多带一个道具；不要“A 配 B 又配 C”的串列、不要人群、不要塞满；禁止多格拼图、流程图、箭头链、一排小卡片。旁白讲到多步链条（A→B→C）时，只挑一个有代表性的象征物/动作，别把每一步都画出来。
 - 只有旁白第一次说到**具体物件、数字、税种或例子 / 明确的画面转折**时才加一个元素；加完之后它在后面的解释里一直留在板上。不要编造旁白没提到的物体。
 - 元素触发要留停顿：30～60 秒的旁白里，元素触发间隔通常应 4～8 秒（至少隔 3 秒），绝不把两个不同元素放在 3 秒以内；如果旁白一口气列举多个东西，就合并成 ONE 个组合元素（例如“一排代表五个时期的彩色方块”），不要拆成很多个。
 - 每个元素格式：{{"prompt": "<孤立、具体可画的中文元素，主体+动作/物件，不要文字、数字、招牌、场景>", "trigger_quote": "<本语境旁白中的逐字原文短语2～10词，念到这句时开始画这个元素>"}}。
 - trigger_quote 必须在本语境范围内（start_quote 之后、下一段 start_quote 之前）逐字出现；元素按 trigger 时间顺序排列。
 - 只写可见的物体/动作，不要文字、数字、年份、图表数值、景背景、地面线。
 - {people_rule}
+- 开场规则：没有问候或自我介绍——旁白直接从新闻事件开始。**第一块板不要画主持人凯、讲解者或挥手打招呼的人物**；直接从本期话题的第一个具体事实物体/视觉开始并立即触发。
 - key_text：4～10 个汉字的关键词，无标点，准确概括本语境。
 - context：一句中文说明整幅画面的意思。
 - line_weight："fine" | "normal" | "bold" 根据语境语气与重要度选择：安静的背景/补充说明用 fine；一般解释与数据用 normal；核心观点、转折、对比、警示或强调处用 bold。不同语境之间要有变化，不要全部 normal 或全部 bold；bold 是强调，fine 是平静段。
@@ -1026,12 +1031,13 @@ Narration of this part:
 \"\"\"{text}\"\"\"
 
 - Divide THIS part into visual CONTEXT boards of roughly 25-45 seconds each (1-2 boards for short parts, more for longer parts). A context is one coherent theme on one whiteboard; open a new context only at a real theme change.
-- Each context has 2-3 elements (max 4), drawn as a growing board. One element = one simple visual group (may combine a subject with one closely related prop). Do NOT give an element for every sentence; most sentences add nothing new.
+- Each context has as many elements as its narration needs — usually only 1–2, up to 3 when genuinely required; never a fixed quota, never padded. One element = ONE simple visual group drawn large (ONE main subject doing ONE clear action plus at most one closely related prop; no crowds, no busy scenes); NO multi-panel layouts, flow diagrams, arrow chains or mini-card collages — if the narration lists a chain, draw one symbolic object/action. Do NOT give an element for every sentence; most sentences add nothing new.
 - Space element triggers 6-12 seconds apart; if several items are listed quickly, combine them into one compound element.
 - Each element: {{"prompt": "<isolated concrete drawable English element, subject + action/objects, no text/numbers/letters/signs/scenery>", "trigger_quote": "<EXACT VERBATIM phrase of 2-10 words from inside this part>"}}.
 - Contexts cover this part in spoken order; each context's start_quote is an EXACT VERBATIM substring of this part; the first context starts at the first words of this part. Elements' trigger_quote must be verbatim within their own context (after start_quote and before next start_quote), in nondecreasing order.
 - Elements describe visible objects/actions only; never invent numbers/years/values; no text/signs in images; no scenery/background/ground line.
 - {people_rule_en}
+- Opening rule (only when this part is the very start): no greeting or self-intro — the narration begins straight with the news; in the first context draw NO host Kai, presenter or waving/hello figure, start directly with the topic's first concrete factual object.
 - key_text: short English keyword phrase (2-5 words, <=26 chars, no punctuation). context: one English sentence.
 - line_weight / weight: "fine" | "normal" | "bold" chosen by tone/importance (vary; bold for emphasis).
 
@@ -1043,12 +1049,13 @@ Return ONLY JSON: {{"contexts": [{{"start_quote": "...", "context": "...", "key_
 \"\"\"{text}\"\"\"
 
 - 把本段分成若干**语境白板（context）**，每块约 25～45 秒（短段 1～2 块，长段可多块）；同一主题/举例补充保持同一块板，只有真正换主题才开新板。
-- 每块板 2～3 个元素（最多 4 个），像图标逐步累积；每个元素=一组简单画面（一个主体+一个紧密相关道具即可）；不要每句配一个元素，大多数句子不新增元素。
+- 每块板元素数量按叙事需要决定（通常只 1～2 个，确实需要最多 3 个），不设固定数量、不凑数；每个元素=一组够大够简单的画面（一个主体做一个动作，最多加一个紧密相关道具；不要人群、不要塞满）；禁止多格拼图/流程图/箭头链/小卡片组合，旁白列举链条时只画一个象征物/动作；不要每句配一个元素，大多数句子不新增元素。
 - 元素触发间隔 6～12 秒；一口气列举多个东西就合并成一个组合元素。
 - 每个元素格式：{{"prompt": "<孤立、具体可画的中文元素，主体+动作/物件，不要文字、数字、招牌、场景>", "trigger_quote": "<本段旁白中的逐字原文短语2～10字，念到这句时开始画这个元素>"}}。
 - 语境段按口播顺序完整覆盖本段；每个 start_quote 必须是本段旁白的逐字原文，第一段从本段第一个字开始；元素的 trigger_quote 必须在本语境范围内逐字出现，按触发顺序排列。
 - 只写可见的物体/动作，不要文字、数字、年份、图表数值、背景、地面线。
 - {people_rule_cn}
+- 开场规则（仅当本段就是全片开头时）：没有问候或自我介绍，旁白直接从新闻事件开始；第一块板不要画主持人凯、讲解者或挥手问候人物，直接从话题的第一个具体事实物体开始。
 - key_text：4～10 个汉字的关键词，无标点，准确概括本语境。context：一句中文说明整幅画面的意思。
 - line_weight / weight："fine" | "normal" | "bold" 按语气与重要度选择（要有变化；bold 用于强调）。
 
@@ -2221,7 +2228,7 @@ For each scene output ONLY the JSON fields title, key_text, concept, elements. D
 - title: a short English title (2-6 words).
 - key_text: a short English on-screen keyword phrase (2-5 words, max 26 characters, no punctuation) that accurately summarizes this scene.
 - concept: 1-2 English sentences describing the single concrete visual event of this scene.
-- elements: exactly 3 concrete, drawable English phrases in narrative order; each must include a subject and an action or object; no abstract words. Describe visible objects and actions only — never ask the image to print words or numbers, and never write phrases like "a document reads X" or "a sign says X" (numbers belong in key_text and the narration, not in the image scene description). Never invent numbers, years or chart values that are not stated in the narration; if the narration gives no number, describe plain objects, charts or arrows.
+- elements: as many concrete, drawable English phrases in narrative order as this scene truly needs (typically 1–3, up to 4; not a fixed number, never padded); each must be ONE simple scene with a subject and an action or object; no abstract words; no multi-panel diagrams, flow charts or arrow chains. Describe visible objects and actions only — never ask the image to print words or numbers, and never write phrases like "a document reads X" or "a sign says X" (numbers belong in key_text and the narration, not in the image scene description). Never invent numbers, years or chart values that are not stated in the narration; if the narration gives no number, describe plain objects, charts or arrows.
 - Decide per scene whether people belong in this part of the story. Whenever the narration involves human action or a human setting — production, manufacturing, factory work, stitching, shopping, decision-making, analysis or presenting — the element MUST name the concrete person and their action (for example "A Chinese factory worker assembles goods on a production line", "A Vietnamese seamstress stitches a sneaker at a sewing machine", "An analyst points at the falling import bar"). Do not replace people with only machines or buildings. Purely numerical, chart, map, route or object elements stay people-free. Never leave a person to be guessed by the image model, and never add extra presenters or bystanders to elements that do not mention a person. When the same character or presenter recurs, keep the same identity and appearance.
 {en_character_rule}
 {paper_rule}
@@ -2234,7 +2241,7 @@ Fixed scenes:
 总口播时长约 {duration:.1f} 秒。风格：{style}。
 严格按幕输出 title、key_text、concept、elements，不要输出或改写原文。
 key_text 是给观众看的中文重点短语，必须准确概括本幕原文，只写 4～10 个汉字，不加标点，不得编造原文没有的观点。
-elements 必须是恰好 3 个具体可画的中文短语，按叙事顺序排列；每项必须包含主体和动作或物体，禁止使用抽象词；只描述可见物体和动作，不要写“文件上写着X”“牌子上写X”这类让图片打印文字/数字的短语（数字留给 key_text 和旁白）；不得编造台词里没有的数字、年份或图表数值，原文没给数字时只描述普通物体、图表或箭头。
+elements 必须是按本幕叙事真正需要的若干条具体可画的中文短语（通常 1～3 个，最多 4 个，不固定数量、不凑数），按叙事顺序排列；每项只写一个简单主体/动作，禁止抽象词，禁止多格拼图/流程图/箭头链；只描述可见物体和动作，不要写“文件上写着X”“牌子上写X”这类让图片打印文字/数字的短语（数字留给 key_text 和旁白）；不得编造台词里没有的数字、年份或图表数值，原文没给数字时只描述普通物体、图表或箭头。
 人物按具体内容来定：只要这一幕涉及人的行为或人的场景——生产、制造、工厂作业、缝制、消费、决策、讲述或分析——对应元素的短语里必须明确写出具体人物及动作（例如“一名中国工人在流水线上装配产品”“一名越南缝纫工在缝纫机前缝鞋”“一名分析师指着下降的进口柱状图”），不要只用机器或建筑代替人。纯数字、图表、地图、路线或物体的元素保持无人物。不要靠图片模型自行猜人物，也不要给没写人物的元素强行加讲解者、主持或路人；同一角色或讲解者重复出现时保持身份与外观一致。
 {character_rule}
 {paper_rule}
@@ -2606,7 +2613,32 @@ def preprocess_tts_text(text: str) -> str:
     return result
 
 
-def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, target: Path) -> None:
+def _voice_words(copy: str) -> int:
+    return len(re.findall(r"[A-Za-z0-9']+", copy or ""))
+
+
+def _apply_voice_tempo(path: Path, factor: float) -> None:
+    if factor <= 0 or abs(factor - 1.0) <= 0.01:
+        return
+    temporary = path.with_suffix(".tempo.wav")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path),
+                    "-filter:a", f"atempo={factor:.4f}", "-c:a", "pcm_s16le", str(temporary)], check=True)
+    temporary.replace(path)
+
+
+def _voice_tempo_factor(copy: str, duration: float, tts_config: dict[str, Any]) -> float:
+    try:
+        target_wpm = float(tts_config.get("tts_target_wpm") or 0.0)
+    except (TypeError, ValueError):
+        target_wpm = 0.0
+    words = _voice_words(copy)
+    if target_wpm > 0 and words > 0 and duration > 0.5:
+        factor = duration / (words / target_wpm * 60.0)
+        return max(0.55, min(1.6, round(factor, 4)))
+    return 1.0
+
+
+def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, target: Path, fit_wpm: bool = True) -> None:
     tts_config = normalize_tts_config(config)
     if str(tts_config.get("tts_mode") or "") == "edge":
         try:
@@ -2676,6 +2708,8 @@ def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, t
             if response.is_error:
                 raise RuntimeError(f"语音克隆失败：{response.status_code} {response.text[:500]}")
             target.write_bytes(response.content)
+            if fit_wpm:
+                _apply_voice_tempo(target, _voice_tempo_factor(copy, probe_duration(target), tts_config))
         return
 
     # Long-form cloning can keep the GPU busy for several minutes.  The
@@ -2745,13 +2779,13 @@ def _synthesize_voice_once(config: dict[str, Any], reference: Path, copy: str, t
     raise RuntimeError(f"语音服务返回格式不受支持：{type(item).__name__}")
 
 
-def synthesize_voice(config: dict[str, Any], reference: Path, copy: str, target: Path) -> None:
+def synthesize_voice(config: dict[str, Any], reference: Path, copy: str, target: Path, fit_wpm: bool = True) -> None:
     """Retry transient LAN failures while keeping TTS concurrency at one."""
     tts_copy = copy if str(config.get("tts_mode") or "") == "edge" else preprocess_tts_text(copy)
     last_error: Exception | None = None
     for attempt in range(4):
         try:
-            _synthesize_voice_once(config, reference, tts_copy, target)
+            _synthesize_voice_once(config, reference, tts_copy, target, fit_wpm=fit_wpm)
             return
         except Exception as exc:
             last_error = exc
@@ -3399,7 +3433,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
     W, H = (1440, int(round(1440 * ah / aw))) if aw >= ah else (int(round(1440 * aw / ah)), 1440)
     override = module_style_override(style)
     ink = list(override["palette"]["ink"])
-    ux0, ux1 = int(W * 0.028), int(W * 0.972)
+    ux0, ux1 = int(W * 0.012), int(W * 0.988)
     uy0, uy1 = int(H * 0.125), int(H * 0.855)
     uw, uh = ux1 - ux0, uy1 - uy0
     out_scenes: list[dict[str, Any]] = []
@@ -3407,6 +3441,18 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
         labels = [str(x).strip() for x in (scene.get("elements") or []) if str(x).strip()][:5]
         if not labels:
             labels = [str(scene.get("concept") or scene.get("title") or "main subject")]
+        # 2026-12-20 user: opening greeting is voice-only — no Kai/presenter/人物 in scene 1.
+        if si == 1 and len(labels) > 1:
+            _person_open = re.compile(
+                r"\b(Kai|host|presenter|greet(?:s|ing)?|greeting|welcome|waving|hello|self-intro)\b",
+                re.I)
+            _raw_trig = scene.get("element_starts")
+            _aligned = isinstance(_raw_trig, list) and len(_raw_trig) >= len(labels)
+            _keep = [i for i, t in enumerate(labels) if not _person_open.search(t)]
+            if _keep and len(_keep) < len(labels):
+                labels = [labels[i] for i in _keep]
+                if _aligned:
+                    scene = {**scene, "element_starts": [_raw_trig[i] for i in _keep]}
         n = len(labels)
         dur = int(scene["duration_ms"]) / 1000.0
         PAGE_CAP = 4                          # 4 elements per viewport page; more → long canvas
@@ -3446,13 +3492,13 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             page_labels = labels[pg * PAGE_CAP:(pg + 1) * PAGE_CAP]
             npg = len(page_labels)
             # larger elements: 1 = full board, 2 = two tall columns, 3 = three tall columns, 4 = 2x2 grid
-            _GRID_2 = [(0.0, 0.5, 0.0, 1.0, 0.25, 0.5, 0.93), (0.5, 1.0, 0.0, 1.0, 0.75, 0.5, 0.93)]
-            _GRID_3 = [(0.0, 1/3, 0.0, 1.0, 1/6, 0.5, 0.88), (1/3, 2/3, 0.0, 1.0, 0.5, 0.5, 0.88),
-                       (2/3, 1.0, 0.0, 1.0, 5/6, 0.5, 0.88)]
-            _GRID_4 = [(0.0, 0.5, 0.0, 0.5, 0.25, 0.26, 0.92), (0.5, 1.0, 0.0, 0.5, 0.75, 0.26, 0.92),
-                       (0.0, 0.5, 0.5, 1.0, 0.25, 0.74, 0.92), (0.5, 1.0, 0.5, 1.0, 0.75, 0.74, 0.92)]
+            _GRID_2 = [(0.0, 0.5, 0.0, 1.0, 0.25, 0.5, 0.985), (0.5, 1.0, 0.0, 1.0, 0.75, 0.5, 0.985)]
+            _GRID_3 = [(0.0, 1/3, 0.0, 1.0, 1/6, 0.5, 0.98), (1/3, 2/3, 0.0, 1.0, 0.5, 0.5, 0.98),
+                       (2/3, 1.0, 0.0, 1.0, 5/6, 0.5, 0.98)]
+            _GRID_4 = [(0.0, 0.5, 0.0, 0.5, 0.25, 0.26, 0.96), (0.5, 1.0, 0.0, 0.5, 0.75, 0.26, 0.96),
+                       (0.0, 0.5, 0.5, 1.0, 0.25, 0.74, 0.96), (0.5, 1.0, 0.5, 1.0, 0.75, 0.74, 0.96)]
             if npg == 1:
-                xf0, xf1, yf0, yf1, cxf, cyf, fac = (0.0, 1.0, 0.0, 1.0, 0.5, 0.5, 0.96)
+                xf0, xf1, yf0, yf1, cxf, cyf, fac = (0.0, 1.0, 0.0, 1.0, 0.5, 0.5, 0.99)
             elif npg == 2:
                 xf0, xf1, yf0, yf1, cxf, cyf, fac = _GRID_2[local % 2]
             elif npg == 3:
@@ -3465,7 +3511,7 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
             cell_bot = uy0 + int(round(uh * yf1))
             cell_w = max(80, cell_end - cell_start)
             cell_h = max(60, cell_bot - cell_top)
-            cell_gap = max(8, int(round(W * 0.008)))
+            cell_gap = max(6, int(round(W * 0.005)))
             sw = max(100, (cell_w - cell_gap) * fac)
             sh = max(80, cell_h * 0.96 * fac)
             aspect = _element_bbox_aspect(mods_dir / f"s{si:02d}_e{k + 1}.png")
@@ -3501,34 +3547,52 @@ def generate_modules_plan(config: dict[str, Any], job_id: str, job_dir: Path, sc
                 maxdraw_val = round(maxdraw, 3)
             else:
                 maxdraw_val = round(max(0.4, slice_s - hold_s), 3)
-            # user feedback: fine lines everywhere — thicker/context-bold lines blob at this size
+            # user 2026-12-19: line thickness varies by importance — main element thicker,
+            # secondary lighter; only go bold when the board has 1-2 big elements.
+            # 2026-12-20: no auto-bold on main elements — thickening fine hair/strand lines
+            # merges them into black blobs ("黑点") after colouring. Keep every element fine.
             el_w = 0
+            is_person = bool(re.search(
+                r"\b(analyst|worker|trader|man|woman|person|people|official|minister|president|leader|shopper|pilot|captain|guard|officer|farmer|engineer|consumer|customer|driver|reporter|presenter|Kai|boss|executive|economist|soldier|sailor|technician)\b",
+                el, flags=re.I))
+            rng = random.Random(f"{job_id}|{si}|{k}|{el[:24]}")
+            rr = rng.random()
+            if n <= 1:
+                appear = "draw" if rr < 0.78 else ("fade" if rr < 0.90 else "plain")
+            elif k == 0:
+                appear = "draw" if rr < 0.76 else ("plain" if rr < 0.89 else "fade")
+            else:
+                appear = "fade" if rr < 0.32 else ("plain" if rr < 0.64 else "draw")
             mods.append({
                 "image": f"mods/s{si:02d}_e{k + 1}.png", "cx": int(round(cx_world)), "cy": int(round(cy)),
-                "w": w, "start": st, "maxdraw": maxdraw_val, "line_weight": el_w,
+                "w": w, "start": st, "maxdraw": maxdraw_val, "line_weight": el_w, "person": is_person,
+                "mode": appear,
             })
         ops: list[dict[str, Any]] = []
         if include_key_text:
             kt = str(scene.get("key_text") or scene.get("title") or "").strip()
             if kt:
-                ops.append({"kind": "text", "s": kt, "x": int(round(W / 2)), "y": int(round(H * 0.072)),
-                            "size": max(30, int(round(H * 0.055))), "color": ink, "bold": True,
-                            "anchor": "mm", "t0": 0.0, "t1": round(dur, 3), "instant": True})
+                op = {"kind": "text", "s": kt, "x": int(round(W / 2)), "y": int(round(H * 0.072)),
+                      "size": max(30, int(round(H * 0.055))), "color": ink, "bold": True,
+                      "anchor": "mm", "t0": 0.0, "t1": round(dur, 3), "instant": True}
+                if len(kt) <= 26 and si % 5 == 3:
+                    op.update({"instant": False, "write": True, "t0": 0.08,
+                               "t1": round(min(2.4, 0.55 + 0.085 * len(kt)), 2)})
+                ops.append(op)
         out_scenes.append({"sid": f"S{si}", "dur": dur, "mods": mods, "ops": ops,
                            "canvas_w": canvas_w, "pan": pan_events,
                            "color_group": color_mode == "scene"})
     # reference study: board changes are same-background swaps, not flashy moves → quick subtle fade
-    trans_pool = ["fade", "fade", "slide_left", "fade"]
     transitions: list[dict[str, Any]] = []
     for bi in range(max(0, len(out_scenes) - 1)):
-        tp = trans_pool[bi % len(trans_pool)]
-        tdur = 0.36 if tp == "fade" else 0.50
-        transitions.append({"type": tp, "dur": tdur})
+        # user 2026-12-19: continuous big-whiteboard feel — camera pans across a wide
+        # canvas between boards (showing previous + next together), no fades/slides.
+        transitions.append({"type": "pan", "dur": 1.4})
     plan = {
         "width": W, "height": H, "fps": 30, "style": "fine_ink_flat", "style_override": override,
         "color_mode": color_mode, "line_detail": (line_detail if line_detail in {"light", "standard", "detailed", "full"} else "detailed"),
         "ink_preview": "basic" if style == "极简细线平涂" else "skeleton",
-        "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1400.0, "scenes": out_scenes,
+        "lead": 0.0, "gap": 0.0, "tail": 0.0, "speed": 1850.0, "scenes": out_scenes,
         "transitions": transitions,
     }
     atomic_write_json(job_dir / "modules-plan.json", plan)
@@ -3850,6 +3914,12 @@ def render_generated_job(job_id: str, scenes: list[dict[str, Any]], boards: list
             if not valid_media_file(partial_final):
                 raise RuntimeError("最终音画文件无效")
             partial_final.replace(final)
+        try:
+            applied_materials = apply_material_overlays(job_dir)
+            if applied_materials:
+                print(f"[materials] {job_id} 叠加素材 {len(applied_materials)} 张", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[materials] {job_id} 素材叠加失败: {exc}", flush=True)
         output_path = export_final_video(job_id, final)
         finish_timing(job_id)
         update_job(job_id, status="done", stage="制作完成", progress=100, result_url=f"/api/jobs/{job_id}/download", result_file=final.name, output_path=output_path, duration=duration, scenes=len(scenes), boards=len(boards), can_rerender=True)
@@ -3935,6 +4005,12 @@ def rerender_job(job_id: str, scenes_per_image: int, pen_text: str, include_key_
             if not valid_media_file(partial_final):
                 raise RuntimeError("重新渲染的最终音画文件无效")
             partial_final.replace(final)
+        try:
+            applied_materials = apply_material_overlays(job_dir)
+            if applied_materials:
+                print(f"[materials] {job_id} 叠加素材 {len(applied_materials)} 张", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[materials] {job_id} 素材叠加失败: {exc}", flush=True)
         output_path = export_final_video(job_id, final)
         finish_timing(job_id)
         update_job(job_id, status="done", stage="重新渲染完成", progress=100, result_url=f"/api/jobs/{job_id}/download", result_file=final.name, output_path=output_path, duration=duration, scenes=len(scenes), boards=len(boards), can_rerender=True)
@@ -3982,7 +4058,7 @@ def regenerate_board_image(job_id: str, page: int, prompt: str) -> None:
             source_id = job_id
             source = selected
             visited = {job_id}
-            while source.get("job_type") == "rerender" and source.get("rerender_of"):
+            while source.get("job_type") in {"rerender", "revoice"} and source.get("rerender_of"):
                 candidate = str(source["rerender_of"])
                 if candidate in visited or candidate not in JOBS:
                     break
@@ -4175,7 +4251,10 @@ def enqueue_job_from_checkpoint(job_id: str, item: dict[str, Any]) -> None:
     include_subtitles = bool(item.get("include_subtitles", True))
     stroke_detail = str(item.get("stroke_detail", "detailed"))
     stroke_detail = stroke_detail if stroke_detail in {"light", "standard", "detailed", "full"} else "detailed"
-    if item.get("job_type") == "rerender":
+    if item.get("job_type") == "revoice" and not valid_media_file(job_dir / "voice.wav"):
+        fail_job(job_id, "换声重制中断", RuntimeError("服务重启导致换声中断，请重新发起换声重制"))
+        return
+    if item.get("job_type") in {"rerender", "revoice"}:
         queue_for_stage(job_id, "render", "正在恢复本地渲染", max(1, int(item.get("progress", 1))))
         if (job_dir / "modules-plan.json").exists():
             scenes = json.loads((job_dir / "plan.json").read_text(encoding="utf-8"))
@@ -4688,7 +4767,7 @@ async def create_job(
     scenes_per_image: int = Form(1),
     task_name: str = Form(""),
     pen_text: str = Form(""),
-    include_key_text: bool = Form(True),
+    include_key_text: bool = Form(False),
     include_subtitles: bool = Form(True),
     stroke_detail: str = Form("light"),
     render_mode: str = Form("elements"),
@@ -4913,7 +4992,7 @@ def parameter_source(job_id: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
         source_id = job_id
         source = selected
         visited = {job_id}
-        while source.get("job_type") == "rerender" and source.get("rerender_of"):
+        while source.get("job_type") in {"rerender", "revoice"} and source.get("rerender_of"):
             candidate = str(source["rerender_of"])
             if candidate in visited or candidate not in JOBS:
                 break
@@ -5175,6 +5254,10 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
         shutil.copy2(image, target_dir / image.name)
     if source_modules:
         shutil.copytree(source_dir / "mods", target_dir / "mods", dirs_exist_ok=True)
+    if (source_dir / "materials").is_dir():
+        shutil.copytree(source_dir / "materials", target_dir / "materials", dirs_exist_ok=True)
+    if (source_dir / "materials_overlay.json").is_file():
+        shutil.copy2(source_dir / "materials_overlay.json", target_dir / "materials_overlay.json")
     if render_mode == "elements" and (target_dir / "modules-plan.json").exists():
         plan_scenes = json.loads((target_dir / "plan.json").read_text(encoding="utf-8"))
         mp = json.loads((target_dir / "modules-plan.json").read_text(encoding="utf-8"))
@@ -5184,7 +5267,12 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
             sc["color_group"] = color_mode == "scene"
             scene_plan = plan_scenes[i] if i < len(plan_scenes) and isinstance(plan_scenes[i], dict) else {}
             kt = str(scene_plan.get("key_text") or scene_plan.get("title") or "").strip()
-            if include_key_text and kt:
+            old_ops = sc.get("ops") or []
+            keep_write = (include_key_text and isinstance(old_ops, list) and old_ops
+                          and isinstance(old_ops[0], dict) and old_ops[0].get("write"))
+            if keep_write:
+                sc["ops"] = old_ops
+            elif include_key_text and kt:
                 sc["ops"] = [{"kind": "text", "s": kt, "x": int(round(mp_w / 2)), "y": int(round(mp_h * 0.072)),
                               "size": max(30, int(round(mp_h * 0.055))), "color": mp_ink, "bold": True,
                               "anchor": "mm", "t0": 0.0, "t1": round(float(sc.get("dur", 1)), 3), "instant": True}]
@@ -5236,6 +5324,239 @@ def create_rerender(job_id: str, payload: dict[str, Any], request: Request) -> d
         start_render_task(render_generated_job, new_id, scenes, boards, pen_text, include_subtitles, detail, duration)
     else:
         start_render_task(rerender_job, new_id, scenes_per_image, pen_text, include_key_text, include_subtitles, detail)
+    return job_snapshot(new_id)
+
+
+# ---- 换声重制（复用同一套分镜与元素插画，只重新配音、重排时间轴并重渲染）----
+
+
+def _concat_revoice_parts(parts: list[Path], out: Path, gap: float, tail: float) -> tuple[list[float], list[float]]:
+    import wave
+
+    sr = 24000
+    pcm = bytearray()
+    speech: list[float] = []
+    total: list[float] = []
+    for index, part in enumerate(parts):
+        handle = wave.open(str(part), "rb")
+        if handle.getnchannels() != 1 or handle.getsampwidth() != 2 or handle.getframerate() != sr:
+            handle.close()
+            converted = part.with_suffix(".24k.wav")
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", str(part),
+                 "-ac", "1", "-ar", str(sr), "-c:a", "pcm_s16le", str(converted)],
+                check=True,
+            )
+            handle = wave.open(str(converted), "rb")
+        frames = handle.readframes(handle.getnframes())
+        handle.close()
+        speech_seconds = len(frames) / float(2 * sr)
+        pcm.extend(frames)
+        pad = tail if index == len(parts) - 1 else gap
+        pcm.extend(b"\x00\x00" * int(round(sr * pad)))
+        speech.append(round(speech_seconds, 4))
+        total.append(round(speech_seconds + pad, 4))
+    with wave.open(str(out), "wb") as target:
+        target.setnchannels(1)
+        target.setsampwidth(2)
+        target.setframerate(sr)
+        target.writeframes(bytes(pcm))
+    return speech, total
+
+
+def _retime_revoice_plans(scenes: list[dict[str, Any]], modules_plan: dict[str, Any],
+                           speech_durs: list[float], total_durs: list[float]) -> None:
+    mp_scenes = modules_plan.get("scenes") or []
+    for index, scene in enumerate(scenes):
+        if index >= len(mp_scenes) or not isinstance(mp_scenes[index], dict):
+            continue
+        mp_scene = mp_scenes[index]
+        old_dur = float(mp_scene.get("dur") or 0.0)
+        new_total = float(total_durs[index])
+        new_speech = float(speech_durs[index])
+        ratio = (new_total / old_dur) if old_dur > 0 else 1.0
+        mp_scene["dur"] = round(new_total, 3)
+        for mod in mp_scene.get("mods") or []:
+            if isinstance(mod, dict):
+                if "start" in mod:
+                    mod["start"] = round(max(0.0, float(mod["start"]) * ratio), 3)
+                if "maxdraw" in mod:
+                    mod["maxdraw"] = round(max(0.35, float(mod["maxdraw"]) * ratio), 3)
+        for op in mp_scene.get("ops") or []:
+            if isinstance(op, dict):
+                for key in ("t0", "t1"):
+                    if key in op:
+                        op[key] = round(max(0.0, float(op[key]) * ratio), 3)
+        text = str(scene.get("text") or "")
+        length = max(1, len(text))
+        triggers = [str(t) for t in (scene.get("element_triggers") or [])]
+        starts: list[float] = []
+        previous = -1.0
+        for order, trigger in enumerate(triggers):
+            position = text.lower().find(trigger.lower())
+            fraction = (position / length) if position >= 0 else (order / max(1, len(triggers)))
+            start = max(0.15, min(max(0.3, new_speech - 0.5), fraction * new_speech))
+            if previous >= 0 and start <= previous:
+                start = previous + 0.3
+            previous = start
+            starts.append(round(start, 3))
+        if starts:
+            scene["element_starts"] = starts
+        scene["duration_ms"] = int(round(new_total * 1000))
+
+
+def revoice_job_worker(new_id: str, tts_cfg: dict[str, Any], reference: Path) -> None:
+    job_dir = JOBS_DIR / new_id
+    try:
+        ensure_job_active(new_id)
+        scenes = json.loads((job_dir / "plan.json").read_text(encoding="utf-8"))
+        modules_plan = json.loads((job_dir / "modules-plan.json").read_text(encoding="utf-8"))
+        parts_dir = job_dir / "revoice_parts"
+        parts_dir.mkdir(exist_ok=True)
+        total_scenes = len(scenes)
+        for index, scene in enumerate(scenes, 1):
+            ensure_job_active(new_id)
+            part = parts_dir / f"s{index:02d}.wav"
+            if not valid_media_file(part):
+                begin_phase(new_id, "voice", "重新配音",
+                            f"正在用新声音重配第 {index}/{total_scenes} 段",
+                            3 + int(55 * (index - 1) / max(1, total_scenes)))
+                synthesize_voice(tts_cfg, reference, str(scene.get("text") or ""), part, fit_wpm=False)
+                if not valid_media_file(part):
+                    raise RuntimeError(f"第 {index} 段配音无效")
+            update_job(new_id, progress=3 + int(55 * index / max(1, total_scenes)))
+        copy_text = str((JOBS.get(new_id) or {}).get("copy") or "")
+        parts = [parts_dir / f"s{index:02d}.wav" for index in range(1, total_scenes + 1)]
+        try:
+            target_wpm = float(tts_cfg.get("tts_target_wpm") or 0.0)
+        except (TypeError, ValueError):
+            target_wpm = 0.0
+        words = _voice_words(copy_text)
+        raw_total = sum(probe_duration(part) for part in parts)
+        if target_wpm > 0 and words > 0 and raw_total > 1:
+            factor = max(0.55, min(1.6, round(raw_total / (words / target_wpm * 60.0), 4)))
+            if abs(factor - 1.0) > 0.01:
+                begin_phase(new_id, "compositing", "统一语速", f"正在把语速统一到 {target_wpm:g} 词/分", 60)
+                tempo_dir = job_dir / "revoice_parts_tempo"
+                marker = tempo_dir / "factor.txt"
+                if marker.exists() and marker.read_text().strip() != str(factor):
+                    shutil.rmtree(tempo_dir)
+                tempo_dir.mkdir(exist_ok=True)
+                marker.write_text(str(factor))
+                for index in range(1, total_scenes + 1):
+                    source_part = parts_dir / f"s{index:02d}.wav"
+                    slowed = tempo_dir / source_part.name
+                    if not valid_media_file(slowed):
+                        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(source_part),
+                                        "-filter:a", f"atempo={factor:.4f}", "-ac", "1", "-ar", "24000",
+                                        "-c:a", "pcm_s16le", str(slowed)], check=True)
+                    if not valid_media_file(slowed):
+                        raise RuntimeError(f"第 {index} 段变速失败")
+                parts = [tempo_dir / f"s{index:02d}.wav" for index in range(1, total_scenes + 1)]
+        begin_phase(new_id, "compositing", "重排时间轴", "正在按新配音重排时间轴与字幕", 62)
+        speech_durs, total_durs = _concat_revoice_parts(parts, job_dir / "voice.wav", 0.35, 0.2)
+        duration = round(sum(total_durs), 3)
+        _retime_revoice_plans(scenes, modules_plan, speech_durs, total_durs)
+        atomic_write_json(job_dir / "plan.json", scenes)
+        atomic_write_json(job_dir / "modules-plan.json", modules_plan)
+        update_job(new_id, duration=duration, checkpoint="revoice_ready")
+        item = JOBS.get(new_id) or {}
+        start_render_task(
+            render_generated_job, new_id, scenes, [[scene] for scene in scenes],
+            str(item.get("pen_text") or ""), bool(item.get("include_subtitles", True)),
+            str(item.get("stroke_detail") or "light"), duration, False,
+        )
+    except Exception as exc:
+        fail_job(new_id, "换声重制失败", exc)
+
+
+@app.post("/api/jobs/{job_id}/revoice")
+async def create_revoice(
+    job_id: str,
+    request: Request,
+    voice_id: str = Form(""),
+    edge_voice: str = Form(""),
+    task_name: str = Form(""),
+) -> dict[str, Any]:
+    if job_id not in JOBS:
+        raise HTTPException(404, "历史任务不存在")
+    source_dir = JOBS_DIR / job_id
+    with LOCK:
+        source = JOBS[job_id].copy()
+    if source.get("status") != "done":
+        raise HTTPException(400, "只能对已完成的任务换声重制")
+    plan_path = source_dir / "plan.json"
+    modules_path = source_dir / "modules-plan.json"
+    if not (plan_path.exists() and modules_path.exists() and list((source_dir / "mods").glob("s*_e*.png"))):
+        raise HTTPException(400, "仅支持元素插画模式（模块分镜）的任务换声重制")
+    selected_voice = voice_id.strip()
+    selected_edge = edge_voice.strip()
+    tts_cfg = dict(load_config())
+    if selected_voice:
+        metadata, reference = voice_record(selected_voice)
+        voice_name = str(metadata.get("name") or selected_voice)
+        tts_cfg["tts_mode"] = "fastapi"
+        if not str(tts_cfg.get("tts_url") or "").strip():
+            tts_cfg["tts_url"] = "http://127.0.0.1:8000"
+    elif selected_edge:
+        voice_name = selected_edge
+        tts_cfg["tts_mode"] = "edge"
+        tts_cfg["edge_voice"] = selected_edge
+        reference = next(iter(sorted(source_dir.glob("reference.*"))), plan_path)
+    else:
+        raise HTTPException(400, "请选择音色库中的新声音")
+    with LOCK:
+        pending = sum(1 for item in JOBS.values() if item.get("status") in {"queued", "running"})
+    if pending >= MAX_ACTIVE_AND_QUEUED:
+        raise HTTPException(429, f"当前已有 {pending} 个任务，请稍后再提交")
+    plan_scenes = json.loads(plan_path.read_text(encoding="utf-8"))
+    new_id = uuid.uuid4().hex[:12]
+    target_dir = JOBS_DIR / new_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(plan_path, target_dir / "plan.json")
+    shutil.copy2(modules_path, target_dir / "modules-plan.json")
+    shutil.copytree(source_dir / "mods", target_dir / "mods")
+    if (source_dir / "materials").is_dir():
+        shutil.copytree(source_dir / "materials", target_dir / "materials", dirs_exist_ok=True)
+    if (source_dir / "materials_overlay.json").is_file():
+        shutil.copy2(source_dir / "materials_overlay.json", target_dir / "materials_overlay.json")
+    if selected_voice:
+        cache_dir = source_dir / "revoice_cache" / selected_voice
+        if cache_dir.is_dir():
+            seeded = target_dir / "revoice_parts"
+            seeded.mkdir(exist_ok=True)
+            for part in sorted(cache_dir.glob("s[0-9][0-9].wav")):
+                if valid_media_file(part):
+                    shutil.copy2(part, seeded / part.name)
+    now = time.time()
+    base_name = str(source.get("task_name") or job_id).strip()
+    name = (task_name.strip() or f"{base_name} · 换声")[:80]
+    with LOCK:
+        JOBS[new_id] = {
+            "id": new_id, "status": "running", "stage": "准备换声重制", "progress": 1,
+            "created_at": now, "started_at": now, "timings": {},
+            "queue_stage": "voice", "queue_order": time.time_ns(),
+            "client_ip": request_client_ip(request),
+            "job_type": "revoice", "revoice_of": job_id, "rerender_of": job_id,
+            "style": source.get("style", ""),
+            "aspect_ratio": normalize_aspect_ratio(source.get("aspect_ratio")),
+            "reference_mode": source.get("reference_mode", "standard"),
+            "pipeline_version": source.get("pipeline_version", "standard_v1"),
+            "task_name": name, "pen_text": source.get("pen_text", ""),
+            "copy": source.get("copy", ""),
+            "include_key_text": bool(source.get("include_key_text", True)),
+            "include_subtitles": bool(source.get("include_subtitles", True)),
+            "render_mode": "elements", "color_mode": normalized_color_mode(source.get("color_mode")),
+            "stroke_detail": source.get("stroke_detail", "light"),
+            "scenes_per_image": max(1, min(4, int(source.get("scenes_per_image", 1)))),
+            "scenes": len(plan_scenes), "boards": len(plan_scenes),
+            "voice_id": selected_voice, "voice_name": voice_name,
+            "can_rerender": False, "can_cancel": True,
+            "current_phase": None, "phase_started_at": None, "total_elapsed": 0.0,
+        }
+        _persist_job_locked(new_id)
+    threading.Thread(target=revoice_job_worker, args=(new_id, tts_cfg, reference),
+                     name=f"revoice-{new_id}", daemon=True).start()
     return job_snapshot(new_id)
 
 

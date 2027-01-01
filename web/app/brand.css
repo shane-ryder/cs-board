@@ -1622,3 +1622,11 @@
     padding-left: 14px;
   }
 }
+
+/* 换声重制（桌面在素材浮层，移动端在详情操作区） */
+.revoiceBox { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.revoiceBox small { width: 100%; line-height: 1.5; opacity: 0.75; }
+.revoiceMobile { display: none; }
+@media (max-width: 760px) {
+  .revoiceMobile { display: flex; }
+}
